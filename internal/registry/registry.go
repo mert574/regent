@@ -167,6 +167,9 @@ func Open(path string) (*Store, error) {
 	if err == nil && !hasToken {
 		_, err = db.Exec(addToken)
 	}
+	if err == nil {
+		_, err = db.Exec(jobsSchema)
+	}
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open registry %s: %w", path, err)
