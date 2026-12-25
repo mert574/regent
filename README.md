@@ -1,6 +1,6 @@
 # regent
 
-regent starts AI coding sessions (Claude Code and Codex) on other machines and keeps track of them. It talks to each machine through Rex, a terminal multiplexer, and saves one record per session in a SQLite file. A session can use regent too. It can start other sessions, read their answers and send them messages. The plan for the rest is in [docs/plan.md](docs/plan.md).
+regent starts AI coding sessions (Claude Code and Codex) on other machines and keeps track of them. It talks to each machine through Rex, a terminal multiplexer, and saves one record per session in a SQLite file. A session can use regent too. It can start other sessions, read their answers and send them messages. A job starts a session at a cron time. The plan for the rest is in [docs/plan.md](docs/plan.md).
 
 ## How sessions talk
 
@@ -209,6 +209,72 @@ Kills the Rex session and sets the record to `stopped`. It takes one or more ids
 ```bash
 regent stop 3fa91c b07
 ```
+
+### job
+
+A job starts a session at the times of a cron spec. The brief of the session is a named prompt, the file `NAME.md` in the prompts folder that `send --prompt` reads too. regent reads the file when the job runs.
+
+```bash
+regent job add --cron "0 3 * * *" --host work --provider claude --folder /home/me/src/app --prompt review nightly
+```
+
+```
+nightly next run 2026-12-27 03:00
+```
+
+The spec has the five cron fields, which are minute, hour, day of month, month and day of week. The times are in the local time of the machine regent runs on. The name of a job is one word. Without `--host`, regent picks the host when the job runs. It takes the host that allows the provider and has the fewest live sessions.
+
+A job session is a `lead` that comes from main and has no parent, whoever added or ran the job.
+
+`regent job ls` prints the jobs.
+
+```
+NAME     CRON        HOST  PROVIDER  FOLDER            PROMPT  NEXT              WAITING  LAST  RESULT
+nightly  0 3 * * *   work  claude    /home/me/src/app  review  2026-12-27 03:00  -        21h   3fa91c
+report   30 8 * * 1  -     codex     /home/me/src/app  report  2026-12-28 08:30  2h       -     -
+```
+
+`NEXT` is the next run. `WAITING` is how long a job waits for a host. `LAST` is how long ago the last run ended. `RESULT` is the session that run started, or the error when the start failed.
+
+A job waits when its time came and no host can take it. A host can not take it when its Rex server does not answer or when it has `max_sessions` live sessions. The job runs once when a host is back, however many of its times passed while it waited. A start that fails on a host that answered ends that run. The error shows under `RESULT` and the job runs again at its next time.
+
+`regent job run nightly` runs a job now. It prints the session it started, or why the job waits. `regent job rm nightly` removes a job.
+
+#### The timer
+
+regent has no process that stays up. `regent job tick` starts the jobs, and a timer has to run it every minute. Each run makes the jobs wait whose time came and starts every waiting job that has a host. It prints one line for each session it starts and nothing when no job started. It exits with 1 when a start failed.
+
+One timer is enough for all jobs, and it stays the same when you add a job. These two systemd units are an example.
+
+`/etc/systemd/system/regent-tick.service`
+
+```ini
+[Unit]
+Description=regent job tick
+
+[Service]
+Type=oneshot
+User=me
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/me/.local/bin/regent job tick
+```
+
+`/etc/systemd/system/regent-tick.timer`
+
+```ini
+[Unit]
+Description=run regent job tick every minute
+
+[Timer]
+OnCalendar=*:*:00
+
+[Install]
+WantedBy=timers.target
+```
+
+The service needs the same environment as a `regent` call at your shell. That is `HOME`, a `PATH` with the `rex` binary and every variable your Rex setup uses, like `REX_RUNTIME_DIR`. Without those, `rex` can talk to another Rex server than the one your sessions are on. A full path in the `rex` key of the config works in place of the `PATH`.
+
+A tick can take longer than a minute, because a session needs up to 30 seconds to start. Two ticks that run at the same time start a job once.
 
 ## regent on the other machines
 
