@@ -2,10 +2,15 @@ package main
 
 import (
 	"context"
+	"embed"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -19,14 +24,19 @@ import (
 const usage = `regent starts and steers AI coding sessions through Rex.
 
 Usage:
-  regent start --host H --provider claude|codex --folder DIR [--kind worker] [--parent ID] PROMPT...
+  regent start --host H --provider claude|codex --folder DIR [--kind worker] [--goal COND] BRIEF...
   regent ls [-a]
-  regent send ID TEXT...
+  regent hosts
+  regent read ID
+  regent send [--prompt NAME] ID [TEXT...]
   regent stop ID...
 
 Every command takes --config FILE. The default is $REGENT_CONFIG, then
 $XDG_CONFIG_HOME/regent/config.toml, then ~/.config/regent/config.toml.
 An ID can be shortened to a prefix that only one session has.
+
+A call from inside a session that regent started comes from that session.
+Any other call comes from main. A lead or a worker can start only a worker.
 `
 
 const (
@@ -34,10 +44,21 @@ const (
 	stateStopped = "stopped"
 	// statusTimeout is how long ls and send wait for the state of a session.
 	statusTimeout = 5 * time.Second
-	// saveTimeout is how long start may take to save the record of a new
-	// session, or to stop the session when that fails.
+	// saveTimeout is how long start may take for one step that has to run
+	// after a signal too. Those steps save the record and stop the session.
 	saveTimeout = 10 * time.Second
+	// senderEnv is the variable that holds the token of a session. Codex
+	// hides variables with KEY, SECRET or TOKEN in the name from its shell.
+	senderEnv = "REGENT_SENDER"
+	// goalSuffix lets a session stop at a question without missing its goal.
+	goalSuffix = ", or you have asked a question and wait for the answer"
 )
+
+// The role texts have {{id}} and {{parent}} where the id of the session and
+// the tag of its parent go.
+//
+//go:embed roles/*.md
+var roles embed.FS
 
 // errUsage means the message is already printed and the exit code is 2.
 var errUsage = errors.New("usage")
@@ -49,6 +70,7 @@ type control interface {
 	AwaitReady(ctx context.Context, server, block string) (session.Status, []string, error)
 	Send(ctx context.Context, server, block string, p session.Provider, tag, text string) error
 	Status(ctx context.Context, server, block string) (session.Status, error)
+	LastAnswer(ctx context.Context, req session.ReadRequest) (session.Answer, error)
 	Stop(ctx context.Context, server, rexSession string) error
 }
 
@@ -58,14 +80,49 @@ type app struct {
 	store *registry.Store
 	ctl   control
 	out   io.Writer
+	// from says who runs the command. The command line sets it once, from
+	// REGENT_SENDER only. Code that passes on a text of the user works on a
+	// copy of app with from set to fromUser.
+	from sender
+}
+
+// sender says who a text comes from.
+type sender struct {
+	// tag goes at the very start of every text the sender types into a
+	// session, so the session knows who the text is from. No flag can change
+	// it.
+	tag string
+	// id is the id of the session that sends. It is empty for the operator
+	// and for fromUser. A session that starts another one becomes its parent.
+	id string
+	// kind is the kind of the session that sends. It is empty for the
+	// operator and for fromUser, who may start any kind like main does.
+	kind registry.Kind
+}
+
+// fromUser is the user who writes through a channel, like a chat app, while
+// away from the computer. No flag, no environment variable and no record in
+// the registry leads to it. Only code in this program can use it.
+var fromUser = sender{tag: "[user]"}
+
+// senderFor returns the sender for a call that comes from the session s. The
+// zero Session is the operator at a shell, who counts as main. The tag is
+// "[main]" or has the id in it, so it is never the tag of fromUser.
+func senderFor(s registry.Session) sender {
+	if s.Kind == "" || s.Kind == registry.KindMain {
+		return sender{tag: "[main]", id: s.ID, kind: s.Kind}
+	}
+	return sender{tag: fmt.Sprintf("[%s %s]", s.Kind, s.ID), id: s.ID, kind: s.Kind}
 }
 
 // run runs one command line and returns the exit code. That is 0 on success,
 // 1 when the command failed and 2 when the command line is wrong. A wrong
 // command line has no command, an unknown command or flag, or a missing
 // argument.
-func run(ctx context.Context, args []string, stdout, stderr io.Writer, newControl func(rexBin string) control) int {
-	err := dispatch(ctx, args, stdout, stderr, newControl)
+//
+// senderToken is the value of REGENT_SENDER. It is empty for the operator.
+func run(ctx context.Context, args []string, senderToken string, stdout, stderr io.Writer, newControl func(rexBin string) control) int {
+	err := dispatch(ctx, args, senderToken, stdout, stderr, newControl)
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return 0
@@ -77,15 +134,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, newContro
 }
 
 // dispatch parses the flags of the command in args[0], loads the config,
-// opens the registry and runs the command.
-func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newControl func(rexBin string) control) error {
+// opens the registry, finds out who is calling and runs the command.
+func dispatch(ctx context.Context, args []string, senderToken string, stdout, stderr io.Writer, newControl func(rexBin string) control) error {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return errUsage
 	}
 	name, args := args[0], args[1:]
 	switch name {
-	case "start", "ls", "send", "stop":
+	case "start", "ls", "hosts", "read", "send", "stop":
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return nil
@@ -99,15 +156,18 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 	configPath := fs.String("config", config.DefaultPath(), "config `file`")
 	var opts startOptions
 	var all bool
+	var promptName string
 	switch name {
 	case "start":
 		fs.StringVar(&opts.host, "host", "", "host `name` from the config")
 		fs.StringVar(&opts.provider, "provider", "", "claude or codex")
 		fs.StringVar(&opts.folder, "folder", "", "working `dir` on the host")
 		fs.StringVar(&opts.kind, "kind", string(registry.KindWorker), "main, lead or worker")
-		fs.StringVar(&opts.parent, "parent", "", "`id` of the session that starts this one")
+		fs.StringVar(&opts.goal, "goal", "", "`condition` the session checks before it stops")
 	case "ls":
 		fs.BoolVar(&all, "a", false, "show stopped and gone sessions too")
+	case "send":
+		fs.StringVar(&promptName, "prompt", "", "send the prompt file `name`.md in place of a text")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -116,17 +176,29 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 		return errUsage
 	}
 
-	missing := ""
+	problem := ""
 	switch {
 	case name == "start" && opts.folder == "":
-		missing = "start needs --folder"
-	case name == "send" && fs.NArg() < 2:
-		missing = "send needs an ID and the text"
+		problem = "start needs --folder"
+	case name == "start" && strings.ContainsAny(opts.goal, "\r\n"):
+		// A text with a line break goes in as a paste, and a CLI does not run
+		// a pasted /goal as a command.
+		problem = "the goal must be one line"
+	case name == "read" && fs.NArg() != 1:
+		problem = "read needs one ID"
+	case name == "send" && strings.Contains(promptName, "/"):
+		problem = "the name of a prompt has no / in it"
+	case name == "send" && promptName != "" && fs.NArg() != 1:
+		problem = "send --prompt needs an ID and takes no text"
+	case name == "send" && promptName == "" && fs.NArg() < 2:
+		problem = "send needs an ID and the text"
+	case name == "send" && strings.HasPrefix(fs.Arg(1), "--"):
+		problem = "flags go before the ID"
 	case name == "stop" && fs.NArg() == 0:
-		missing = "stop needs at least one ID"
+		problem = "stop needs at least one ID"
 	}
-	if missing != "" {
-		fmt.Fprintln(stderr, "regent:", missing)
+	if problem != "" {
+		fmt.Fprintln(stderr, "regent:", problem)
 		return errUsage
 	}
 
@@ -139,29 +211,62 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer, newC
 		return err
 	}
 	defer store.Close()
-	a := &app{cfg: cfg, store: store, ctl: newControl(cfg.Rex), out: stdout}
+	var caller registry.Session
+	if senderToken != "" {
+		if caller, err = store.ByToken(ctx, senderToken); err != nil {
+			return fmt.Errorf("%s: %w", senderEnv, err)
+		}
+	}
+	a := &app{cfg: cfg, store: store, ctl: newControl(cfg.Rex), out: stdout, from: senderFor(caller)}
 
 	switch name {
 	case "start":
-		opts.prompt = strings.Join(fs.Args(), " ")
+		opts.brief = strings.Join(fs.Args(), " ")
 		return a.start(ctx, opts)
 	case "ls":
 		return a.ls(ctx, all)
+	case "hosts":
+		return a.hosts(ctx)
+	case "read":
+		return a.read(ctx, fs.Arg(0))
 	case "send":
-		return a.send(ctx, fs.Arg(0), strings.Join(fs.Args()[1:], " "))
+		text := strings.Join(fs.Args()[1:], " ")
+		if promptName != "" {
+			data, err := os.ReadFile(filepath.Join(cfg.Prompts, promptName+".md"))
+			if err != nil {
+				return err
+			}
+			text = strings.TrimRight(string(data), "\r\n")
+		}
+		return a.send(ctx, fs.Arg(0), text)
 	default:
 		return a.stop(ctx, fs.Args())
 	}
 }
 
-// startOptions are the flags of start and the prompt that follows them.
+// startOptions are the flags of start and the brief that follows them.
 type startOptions struct {
-	host, provider, folder, kind, parent, prompt string
+	host, provider, folder, kind, goal, brief string
 }
 
-// start starts a session on a host, saves its record and prints the id, the
-// state and the startup prompts that were answered. When the record can not
-// be saved it stops the Rex session again.
+// start starts a session on a host and prints its id, its state and the
+// startup prompts that were answered. A session that runs start becomes the
+// parent. A start by the operator or by fromUser has no parent.
+//
+// A lead or a worker can start only a worker. Main, the operator and fromUser
+// can start any kind.
+//
+// The record is saved as soon as Rex has made the session. When the start
+// fails after that, start stops the Rex session and saves the state "stopped".
+// When the stop fails too, the state stays as it is.
+//
+// The first message of the session is the tag of the sender, the role text
+// for the kind and the brief. A session of kind main has no role text.
+//
+// The goal goes in as a /goal command once the CLI is up. When the CLI is not
+// ready for input by then, start sends nothing. For Claude it prints a line
+// that says so. For Codex the first message is still missing at that point,
+// so the start fails.
 func (a *app) start(ctx context.Context, o startOptions) error {
 	host, err := a.cfg.Host(o.host)
 	if err != nil {
@@ -179,35 +284,75 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 	if err != nil {
 		return err
 	}
-	parentID := ""
-	if o.parent != "" {
-		parent, err := a.store.Get(ctx, o.parent)
-		if err != nil {
-			return fmt.Errorf("parent: %w", err)
-		}
-		parentID = parent.ID
+	// A lead that passes --kind main by habit would get a child that sends
+	// as [main].
+	if (a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker) && kind != registry.KindWorker {
+		return fmt.Errorf("a %s can start only a worker", a.from.kind)
 	}
 
-	id := registry.NewID()
+	live, err := a.store.List(ctx, false)
+	if err != nil {
+		return err
+	}
+	onHost, children := 0, 0
+	for _, s := range live {
+		if s.Host == host.Name {
+			onHost++
+		}
+		if a.from.id != "" && s.ParentID == a.from.id {
+			children++
+		}
+	}
+	switch {
+	case onHost >= host.MaxSessions:
+		return fmt.Errorf("host %q has %d live sessions and its cap is %d, stop one first", host.Name, onHost, host.MaxSessions)
+	case children >= a.cfg.MaxChildren:
+		return fmt.Errorf("session %s has %d live children and the cap is %d, stop one first", a.from.id, children, a.cfg.MaxChildren)
+	}
+
+	id, token := registry.NewID(), registry.NewToken()
+	message := o.brief
+	if kind != registry.KindMain {
+		role, err := roles.ReadFile("roles/" + string(kind) + ".md")
+		if err != nil {
+			return err
+		}
+		message = strings.NewReplacer("{{id}}", id, "{{parent}}", a.from.tag).Replace(string(role)) + "\n" + o.brief
+		if a.cfg.Handbook != "" {
+			message = "Read the handbook in " + a.cfg.Handbook + " before anything else. It has the rules for all your work.\n\n" + message
+		}
+	}
+	message = strings.TrimSpace(message)
+
+	// Claude takes /goal in the middle of a turn, so it gets the message as
+	// its launch prompt and the goal after that. A message sent after the
+	// goal would wait in its queue until the goal is met. Codex reads /goal
+	// as plain text while it works, so it starts with no prompt and gets the
+	// goal first.
+	sendLater := o.goal != "" && provider == session.Codex
+	prompt := ""
+	if message != "" && !sendLater {
+		prompt = a.from.tag + " " + message
+	}
 	created, err := a.ctl.Create(ctx, session.StartRequest{
 		Server:   host.Server,
 		Label:    "regent-" + id,
 		Folder:   o.folder,
 		Provider: provider,
-		Prompt:   o.prompt,
+		Prompt:   prompt,
+		Env:      map[string]string{senderEnv: token},
 	})
 	if err != nil {
 		return err
 	}
 
 	// The Rex session runs now. A signal that cancels ctx must not stop the
-	// write, or the cleanup when a later step fails.
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
-	defer cancel()
-	status, actions, err := a.ctl.AwaitReady(ctx, host.Server, created.RexBlock)
-	if err != nil {
-		return errors.Join(err, a.ctl.Stop(saveCtx, host.Server, created.RexSession))
+	// steps that save the record or stop the session.
+	detached := func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
 	}
+	saveCtx, cancel := detached()
+	defer cancel()
 	err = a.store.Create(saveCtx, registry.Session{
 		ID:           id,
 		Host:         host.Name,
@@ -216,14 +361,42 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 		RexSession:   created.RexSession,
 		RexBlock:     created.RexBlock,
 		CLISessionID: created.CLISessionID,
-		State:        status.State,
-		BlockedKind:  status.BlockedKind,
+		State:        session.StateStarting,
 		Kind:         kind,
-		ParentID:     parentID,
+		ParentID:     a.from.id,
 		Driver:       registry.DriverHub,
+		Token:        token,
 	})
 	if err != nil {
 		return errors.Join(err, a.ctl.Stop(saveCtx, host.Server, created.RexSession))
+	}
+
+	status, actions, err := a.ctl.AwaitReady(ctx, host.Server, created.RexBlock)
+	// A text typed now would answer the prompt the CLI waits at.
+	notReady := status.State == session.StateBlocked || status.State == session.StateStarting
+	switch {
+	case err != nil || o.goal == "":
+	case !notReady:
+		err = a.ctl.Send(ctx, host.Server, created.RexBlock, provider, "", "/goal "+o.goal+goalSuffix)
+		if err == nil && sendLater && message != "" {
+			err = a.ctl.Send(ctx, host.Server, created.RexBlock, provider, a.from.tag, message)
+		}
+	case sendLater:
+		err = fmt.Errorf("session %s is %s after the wait, so the goal and the first message were not sent",
+			id, stateText(status.State, status.BlockedKind))
+	}
+	saveCtx, cancel = detached()
+	defer cancel()
+	if err != nil {
+		// A session that is still up keeps its state, so ls asks Rex about it
+		// again and the caps still count it.
+		if stopErr := a.ctl.Stop(saveCtx, host.Server, created.RexSession); stopErr != nil {
+			return errors.Join(err, stopErr)
+		}
+		return errors.Join(err, a.store.SetState(saveCtx, id, stateStopped, ""))
+	}
+	if err := a.store.SetState(saveCtx, id, status.State, status.BlockedKind); err != nil {
+		return err
 	}
 
 	line := id + " " + stateText(status.State, status.BlockedKind)
@@ -233,6 +406,9 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 	fmt.Fprintln(a.out, line)
 	for _, action := range actions {
 		fmt.Fprintln(a.out, "  "+action)
+	}
+	if o.goal != "" && notReady {
+		fmt.Fprintln(a.out, "  the goal was not set")
 	}
 	return nil
 }
@@ -291,9 +467,64 @@ func (a *app) ls(ctx context.Context, all bool) error {
 	return tw.Flush()
 }
 
-// send types text into a session and presses Enter. It asks Rex for the
-// state first and saves it. A blocked session gets no text, because the text
-// and the Enter would answer the prompt it waits at.
+// hosts prints every host with its providers, its live sessions out of its
+// cap and its note. The count comes from the saved states. ls brings those up
+// to date.
+func (a *app) hosts(ctx context.Context) error {
+	live, err := a.store.List(ctx, false)
+	if err != nil {
+		return err
+	}
+	count := map[string]int{}
+	for _, s := range live {
+		count[s.Host]++
+	}
+	tw := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "HOST\tPROVIDERS\tSESSIONS\tNOTE")
+	for _, name := range slices.Sorted(maps.Keys(a.cfg.Hosts)) {
+		h := a.cfg.Hosts[name]
+		fmt.Fprintf(tw, "%s\t%s\t%d/%d\t%s\n", name, strings.Join(h.Providers, ","), count[name], h.MaxSessions, h.Note)
+	}
+	return tw.Flush()
+}
+
+// read prints the last answer of a session, taken from the transcript of the
+// CLI. For Codex the first read finds the session id of the CLI, and read
+// saves it for the next time.
+func (a *app) read(ctx context.Context, id string) error {
+	s, err := a.store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	host, err := a.cfg.Host(s.Host)
+	if err != nil {
+		return err
+	}
+	answer, err := a.ctl.LastAnswer(ctx, session.ReadRequest{
+		Server:       host.Server,
+		Provider:     session.Provider(s.Provider),
+		CLISessionID: s.CLISessionID,
+		Folder:       s.Folder,
+		StartedAt:    s.CreatedAt,
+	})
+	if answer.CLISessionID != "" && answer.CLISessionID != s.CLISessionID {
+		if err := a.store.SetCLISessionID(ctx, s.ID, answer.CLISessionID); err != nil {
+			return err
+		}
+	}
+	if errors.Is(err, session.ErrNoAnswer) {
+		return fmt.Errorf("session %s has not answered yet", s.ID)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, strings.TrimRight(answer.Text, "\n"))
+	return nil
+}
+
+// send types the tag of the sender and text into a session and presses
+// Enter. It asks Rex for the state first and saves it. A blocked session gets
+// no text, because the text and the Enter would answer the prompt it waits at.
 func (a *app) send(ctx context.Context, id, text string) error {
 	s, err := a.store.Get(ctx, id)
 	if err != nil {
@@ -322,7 +553,7 @@ func (a *app) send(ctx context.Context, id, text string) error {
 		return fmt.Errorf("session %s is %s, answer the prompt in Rex first",
 			s.ID, stateText(status.State, status.BlockedKind))
 	}
-	if err := a.ctl.Send(ctx, host.Server, s.RexBlock, session.Provider(s.Provider), "", text); err != nil {
+	if err := a.ctl.Send(ctx, host.Server, s.RexBlock, session.Provider(s.Provider), a.from.tag, text); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "sent to", s.ID)
