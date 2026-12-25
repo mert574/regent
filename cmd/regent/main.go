@@ -8,6 +8,7 @@
 //	regent read ID
 //	regent send [--prompt NAME] ID [TEXT...]
 //	regent stop ID...
+//	regent notify [--session ID] TEXT...
 //	regent job add --cron SPEC [--host H] --provider claude|codex --folder DIR --prompt NAME JOB
 //	regent job ls
 //	regent job rm JOB...
@@ -39,7 +40,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	code := run(ctx, os.Args[1:], os.Getenv(senderEnv), os.Stdout, os.Stderr, func(rexBin string) control {
 		return session.New(rexBin)
-	})
+	}, openTelegram)
 	stop()
 	os.Exit(code)
 }

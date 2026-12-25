@@ -112,6 +112,22 @@ note      = "personal projects"
 
 regent reads the file from `--config`, then `$REGENT_CONFIG`, then `$XDG_CONFIG_HOME/regent/config.toml`, then `~/.config/regent/config.toml`.
 
+## Channel
+
+A channel is how regent reaches you when you are away from the terminal. Telegram is the only one for now. `notify` sends you a message through it.
+
+Copy [telegram.example.toml](telegram.example.toml) to `telegram.toml` in the folder of the config file and run `chmod 600` on it. regent refuses the file when other users can read it.
+
+```toml
+token           = "123456789:replace-with-the-token-of-your-bot"
+allowed_user_id = 0   # your own Telegram user id
+```
+
+Write to @BotFather in Telegram, send `/newbot` and copy the token it gives you. Then open your new bot and press Start, because a bot can not write to you first.
+For your user id, write one message to your bot, open `https://api.telegram.org/bot<token>/getUpdates` in a browser and read `from.id`.
+
+The bot talks to that one account in its private chat. A message from anyone else gets no answer.
+
 ## Commands
 
 Flags go before the other arguments. An id can be shortened to a prefix that only one session has.
@@ -282,6 +298,24 @@ WantedBy=timers.target
 The service needs the same environment as a `regent` call at your shell. That is `HOME`, a `PATH` with the `rex` binary and every variable your Rex setup uses, like `REX_RUNTIME_DIR`. Without those, `rex` can talk to another Rex server than the one your sessions are on. A full path in the `rex` key of the config works in place of the `PATH`.
 
 A tick can take longer than a minute, because a session needs up to 30 seconds to start. Two ticks that run at the same time start a job once.
+
+### notify
+
+Sends a text to you through the channel and prints `notified`. With `--session ID` the text starts with the id of the session.
+
+```bash
+regent notify --session 3fa the tests fail, should I fix them or stop?
+```
+
+This is the message you get.
+
+```
+[3fa91c] the tests fail, should I fix them or stop?
+```
+
+A session that calls `notify` with no `--session` means itself, so its message starts with its own id. A call from your shell with no `--session` is about no session and has no id in front.
+
+An empty text is refused. A text that is too long for one Telegram message arrives as several messages.
 
 ## regent on the other machines
 

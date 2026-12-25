@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mert574/regent/internal/channel"
 	"github.com/mert574/regent/internal/config"
 	"github.com/mert574/regent/internal/registry"
 	"github.com/mert574/regent/internal/session"
@@ -117,6 +118,7 @@ func (f *fakeControl) Stop(ctx context.Context, server, rexSession string) error
 type env struct {
 	t          *testing.T
 	fake       *fakeControl
+	ch         fakeChannel
 	sender     string // the value of REGENT_SENDER, empty for the operator
 	configPath string
 	dbPath     string
@@ -165,7 +167,8 @@ func (e *env) regent(args ...string) (stdout, stderr string, code int) {
 		args = slices.Insert(slices.Clone(args), at, "--config", e.configPath)
 	}
 	var out, errOut bytes.Buffer
-	code = run(ctx, args, e.sender, &out, &errOut, func(string) control { return e.fake })
+	code = run(ctx, args, e.sender, &out, &errOut, func(string) control { return e.fake },
+		func(string) (channel.Channel, error) { return &e.ch, nil })
 	return out.String(), errOut.String(), code
 }
 

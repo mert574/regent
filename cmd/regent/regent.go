@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/mert574/regent/internal/channel"
 	"github.com/mert574/regent/internal/config"
 	"github.com/mert574/regent/internal/registry"
 	"github.com/mert574/regent/internal/session"
@@ -31,6 +32,7 @@ Usage:
   regent read ID
   regent send [--prompt NAME] ID [TEXT...]
   regent stop ID...
+  regent notify [--session ID] TEXT...
   regent job add --cron SPEC [--host H] --provider claude|codex --folder DIR --prompt NAME JOB
   regent job ls
   regent job rm JOB...
@@ -40,6 +42,7 @@ Usage:
 Every command takes --config FILE. The default is $REGENT_CONFIG, then
 $XDG_CONFIG_HOME/regent/config.toml, then ~/.config/regent/config.toml.
 An ID can be shortened to a prefix that only one session has.
+notify reads telegram.toml from the folder of the config file.
 
 A call from inside a session that regent started comes from that session.
 Any other call comes from main. A lead or a worker can start only a worker.
@@ -144,8 +147,12 @@ func senderFor(s registry.Session) sender {
 // argument.
 //
 // senderToken is the value of REGENT_SENDER. It is empty for the operator.
-func run(ctx context.Context, args []string, senderToken string, stdout, stderr io.Writer, newControl func(rexBin string) control) int {
-	err := dispatch(ctx, args, senderToken, stdout, stderr, newControl)
+// newControl returns the control for a rex binary. openChannel returns the
+// channel whose settings are next to the config file. Tests pass fakes for
+// both.
+func run(ctx context.Context, args []string, senderToken string, stdout, stderr io.Writer,
+	newControl func(rexBin string) control, openChannel func(configFile string) (channel.Channel, error)) int {
+	err := dispatch(ctx, args, senderToken, stdout, stderr, newControl, openChannel)
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return 0
@@ -157,15 +164,17 @@ func run(ctx context.Context, args []string, senderToken string, stdout, stderr 
 }
 
 // dispatch parses the flags of the command in args[0], loads the config,
-// opens the registry, finds out who is calling and runs the command.
-func dispatch(ctx context.Context, args []string, senderToken string, stdout, stderr io.Writer, newControl func(rexBin string) control) error {
+// opens the registry, finds out who is calling and runs the command. It
+// opens the channel only for notify.
+func dispatch(ctx context.Context, args []string, senderToken string, stdout, stderr io.Writer,
+	newControl func(rexBin string) control, openChannel func(configFile string) (channel.Channel, error)) error {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return errUsage
 	}
 	name, args := args[0], args[1:]
 	switch name {
-	case "start", "ls", "hosts", "read", "send", "stop":
+	case "start", "ls", "hosts", "read", "send", "stop", "notify":
 	case "job":
 		if len(args) == 0 || !slices.Contains([]string{"add", "ls", "rm", "run", "tick"}, args[0]) {
 			fmt.Fprintf(stderr, "regent: job needs add, ls, rm, run or tick\n\n%s", usage)
@@ -186,6 +195,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	var opts startOptions
 	var all bool
 	var promptName, cronSpec string
+	var notifySession string
 	switch name {
 	case "start":
 		fs.StringVar(&opts.host, "host", "", "host `name` from the config")
@@ -203,6 +213,8 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		fs.StringVar(&opts.provider, "provider", "", "claude or codex")
 		fs.StringVar(&opts.folder, "folder", "", "working `dir` on the host")
 		fs.StringVar(&promptName, "prompt", "", "the prompt file `name`.md is the brief of the session")
+	case "notify":
+		fs.StringVar(&notifySession, "session", "", "`id` of the session the text is about, by default the session that calls")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -239,6 +251,8 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		problem = "job rm needs at least one JOB"
 	case name == "job run" && fs.NArg() != 1:
 		problem = "job run needs one JOB"
+	case name == "notify" && strings.TrimSpace(strings.Join(fs.Args(), " ")) == "":
+		problem = "notify needs the text"
 	}
 	if problem != "" {
 		fmt.Fprintln(stderr, "regent:", problem)
@@ -286,6 +300,12 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 			}
 		}
 		return a.send(ctx, fs.Arg(0), text)
+	case "notify":
+		ch, err := openChannel(*configPath)
+		if err != nil {
+			return err
+		}
+		return a.notify(ctx, ch, notifySession, strings.Join(fs.Args(), " "))
 	case "stop":
 		return a.stop(ctx, fs.Args())
 	case "job add":
