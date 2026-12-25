@@ -30,7 +30,9 @@ type fakeControl struct {
 	mu sync.Mutex
 
 	created   session.Created
+	createErr error
 	onCreate  func() // runs before Create returns
+	onPing    func() // runs before Ping returns
 	ready     session.Status
 	actions   []string
 	statuses  map[string]session.Status // by block
@@ -41,6 +43,7 @@ type fakeControl struct {
 	createReqs []session.StartRequest
 	readReqs   []session.ReadRequest
 	asked      []string
+	pinged     []string // the servers, in the order of the calls
 	sent       []sentText
 	stopped    []string
 }
@@ -58,7 +61,18 @@ func (f *fakeControl) Create(_ context.Context, req session.StartRequest) (sessi
 	if f.onCreate != nil {
 		f.onCreate()
 	}
-	return f.created, nil
+	return f.created, f.createErr
+}
+
+func (f *fakeControl) Ping(_ context.Context, server string) error {
+	f.pinged = append(f.pinged, server)
+	if f.onPing != nil {
+		f.onPing()
+	}
+	if f.down[server] {
+		return errors.New("host does not answer")
+	}
+	return nil
 }
 
 func (f *fakeControl) AwaitReady(ctx context.Context, _, _ string) (session.Status, []string, error) {
@@ -139,10 +153,15 @@ providers = ["codex"]
 }
 
 // regent runs one command line, with --config added after the command name.
+// The name of a job command has two words.
 func (e *env) regent(args ...string) (stdout, stderr string, code int) {
 	e.t.Helper()
 	if len(args) > 0 {
-		args = append([]string{args[0], "--config", e.configPath}, args[1:]...)
+		at := 1
+		if args[0] == "job" && len(args) > 1 {
+			at = 2
+		}
+		args = slices.Insert(slices.Clone(args), at, "--config", e.configPath)
 	}
 	var out, errOut bytes.Buffer
 	code = run(ctx, args, e.sender, &out, &errOut, func(string) control { return e.fake })
@@ -548,7 +567,8 @@ func startWithSignal(t *testing.T, e *env, breakStore bool) error {
 		}
 	}
 	a := &app{cfg: cfg, store: st, ctl: e.fake, out: &bytes.Buffer{}, from: senderFor(registry.Session{})}
-	return a.start(ctx, startOptions{host: "work", provider: "claude", folder: "/src/app", kind: "worker", brief: "fix the bug"})
+	_, err = a.start(ctx, startOptions{host: "work", provider: "claude", folder: "/src/app", kind: "worker", brief: "fix the bug"})
+	return err
 }
 
 func TestStartCleansUpAfterASignal(t *testing.T) {
@@ -913,7 +933,7 @@ func TestSendAndStartFromTheUser(t *testing.T) {
 	if err := a.send(ctx, "bbbbbb", "stop all work"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.start(ctx, startOptions{host: "work", provider: "claude", folder: "/src/app", kind: "lead", brief: "fix the bug"}); err != nil {
+	if _, err := a.start(ctx, startOptions{host: "work", provider: "claude", folder: "/src/app", kind: "lead", brief: "fix the bug"}); err != nil {
 		t.Fatal(err)
 	}
 

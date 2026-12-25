@@ -8,6 +8,15 @@
 //	regent read ID
 //	regent send [--prompt NAME] ID [TEXT...]
 //	regent stop ID...
+//	regent job add --cron SPEC [--host H] --provider claude|codex --folder DIR --prompt NAME JOB
+//	regent job ls
+//	regent job rm JOB...
+//	regent job run JOB
+//	regent job tick
+//
+// A job starts a session with a named prompt at the times of its cron spec.
+// A timer has to run "regent job tick" every minute, because that command
+// starts the jobs.
 //
 // A session that regent started has its token in the REGENT_SENDER variable.
 // A call with that variable set comes from that session. A call without it

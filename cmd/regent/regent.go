@@ -15,6 +15,7 @@ import (
 	"sync"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/mert574/regent/internal/config"
 	"github.com/mert574/regent/internal/registry"
@@ -30,6 +31,11 @@ Usage:
   regent read ID
   regent send [--prompt NAME] ID [TEXT...]
   regent stop ID...
+  regent job add --cron SPEC [--host H] --provider claude|codex --folder DIR --prompt NAME JOB
+  regent job ls
+  regent job rm JOB...
+  regent job run JOB
+  regent job tick
 
 Every command takes --config FILE. The default is $REGENT_CONFIG, then
 $XDG_CONFIG_HOME/regent/config.toml, then ~/.config/regent/config.toml.
@@ -37,6 +43,10 @@ An ID can be shortened to a prefix that only one session has.
 
 A call from inside a session that regent started comes from that session.
 Any other call comes from main. A lead or a worker can start only a worker.
+
+A job starts a session with a named prompt at the times of its cron spec.
+SPEC has the five cron fields in local time. A timer has to run
+"regent job tick" every minute, because that command starts the jobs.
 `
 
 const (
@@ -70,6 +80,7 @@ type control interface {
 	AwaitReady(ctx context.Context, server, block string) (session.Status, []string, error)
 	Send(ctx context.Context, server, block string, p session.Provider, tag, text string) error
 	Status(ctx context.Context, server, block string) (session.Status, error)
+	Ping(ctx context.Context, server string) error
 	LastAnswer(ctx context.Context, req session.ReadRequest) (session.Answer, error)
 	Stop(ctx context.Context, server, rexSession string) error
 }
@@ -143,6 +154,12 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	name, args := args[0], args[1:]
 	switch name {
 	case "start", "ls", "hosts", "read", "send", "stop":
+	case "job":
+		if len(args) == 0 || !slices.Contains([]string{"add", "ls", "rm", "run", "tick"}, args[0]) {
+			fmt.Fprintf(stderr, "regent: job needs add, ls, rm, run or tick\n\n%s", usage)
+			return errUsage
+		}
+		name, args = "job "+args[0], args[1:]
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return nil
@@ -156,7 +173,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	configPath := fs.String("config", config.DefaultPath(), "config `file`")
 	var opts startOptions
 	var all bool
-	var promptName string
+	var promptName, cronSpec string
 	switch name {
 	case "start":
 		fs.StringVar(&opts.host, "host", "", "host `name` from the config")
@@ -168,6 +185,12 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		fs.BoolVar(&all, "a", false, "show stopped and gone sessions too")
 	case "send":
 		fs.StringVar(&promptName, "prompt", "", "send the prompt file `name`.md in place of a text")
+	case "job add":
+		fs.StringVar(&cronSpec, "cron", "", "cron `spec` with five fields, in local time")
+		fs.StringVar(&opts.host, "host", "", "host `name` from the config, regent picks a host when it is left out")
+		fs.StringVar(&opts.provider, "provider", "", "claude or codex")
+		fs.StringVar(&opts.folder, "folder", "", "working `dir` on the host")
+		fs.StringVar(&promptName, "prompt", "", "the prompt file `name`.md is the brief of the session")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -186,7 +209,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		problem = "the goal must be one line"
 	case name == "read" && fs.NArg() != 1:
 		problem = "read needs one ID"
-	case name == "send" && strings.Contains(promptName, "/"):
+	case strings.Contains(promptName, "/"):
 		problem = "the name of a prompt has no / in it"
 	case name == "send" && promptName != "" && fs.NArg() != 1:
 		problem = "send --prompt needs an ID and takes no text"
@@ -196,6 +219,14 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		problem = "flags go before the ID"
 	case name == "stop" && fs.NArg() == 0:
 		problem = "stop needs at least one ID"
+	case name == "job add" && (cronSpec == "" || opts.folder == "" || promptName == ""):
+		problem = "job add needs --cron, --folder and --prompt"
+	case name == "job add" && (fs.NArg() != 1 || fs.Arg(0) == "" || strings.ContainsFunc(fs.Arg(0), unicode.IsSpace)):
+		problem = "job add needs one JOB name, and the name is one word"
+	case name == "job rm" && fs.NArg() == 0:
+		problem = "job rm needs at least one JOB"
+	case name == "job run" && fs.NArg() != 1:
+		problem = "job run needs one JOB"
 	}
 	if problem != "" {
 		fmt.Fprintln(stderr, "regent:", problem)
@@ -222,7 +253,8 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	switch name {
 	case "start":
 		opts.brief = strings.Join(fs.Args(), " ")
-		return a.start(ctx, opts)
+		_, err := a.start(ctx, opts)
+		return err
 	case "ls":
 		return a.ls(ctx, all)
 	case "hosts":
@@ -232,16 +264,60 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	case "send":
 		text := strings.Join(fs.Args()[1:], " ")
 		if promptName != "" {
-			data, err := os.ReadFile(filepath.Join(cfg.Prompts, promptName+".md"))
-			if err != nil {
+			if text, err = a.prompt(promptName); err != nil {
 				return err
 			}
-			text = strings.TrimRight(string(data), "\r\n")
 		}
 		return a.send(ctx, fs.Arg(0), text)
-	default:
+	case "stop":
 		return a.stop(ctx, fs.Args())
+	case "job add":
+		return a.jobAdd(ctx, registry.Job{
+			Name:     fs.Arg(0),
+			Cron:     cronSpec,
+			Host:     opts.host,
+			Provider: opts.provider,
+			Folder:   opts.folder,
+			Prompt:   promptName,
+		})
+	case "job ls":
+		return a.jobLs(ctx)
+	case "job rm":
+		return a.jobRm(ctx, fs.Args())
+	case "job run":
+		return a.jobRun(ctx, fs.Arg(0))
+	default:
+		return a.jobTick(ctx)
 	}
+}
+
+// prompt returns the text of the named prompt. That is the file NAME.md in
+// the prompts folder, without the line breaks at its end.
+func (a *app) prompt(name string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(a.cfg.Prompts, name+".md"))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(string(data), "\r\n"), nil
+}
+
+// hostFor returns the host with the given name and the provider with the
+// given name. It returns an error when one of them is unknown and when the
+// host does not allow the provider.
+func (a *app) hostFor(name, providerName string) (config.Host, session.Provider, error) {
+	host, err := a.cfg.Host(name)
+	if err != nil {
+		return config.Host{}, "", err
+	}
+	provider, err := session.ParseProvider(providerName)
+	if err != nil {
+		return config.Host{}, "", err
+	}
+	if !host.Allows(string(provider)) {
+		return config.Host{}, "", fmt.Errorf("host %q does not allow %s, it allows %s",
+			host.Name, provider, strings.Join(host.Providers, " and "))
+	}
+	return host, provider, nil
 }
 
 // startOptions are the flags of start and the brief that follows them.
@@ -250,8 +326,9 @@ type startOptions struct {
 }
 
 // start starts a session on a host and prints its id, its state and the
-// startup prompts that were answered. A session that runs start becomes the
-// parent. A start by the operator or by fromUser has no parent.
+// startup prompts that were answered. It returns the id. A session that runs
+// start becomes the parent. A start by the operator or by fromUser has no
+// parent.
 //
 // A lead or a worker can start only a worker. Main, the operator and fromUser
 // can start any kind.
@@ -267,32 +344,24 @@ type startOptions struct {
 // ready for input by then, start sends nothing. For Claude it prints a line
 // that says so. For Codex the first message is still missing at that point,
 // so the start fails.
-func (a *app) start(ctx context.Context, o startOptions) error {
-	host, err := a.cfg.Host(o.host)
+func (a *app) start(ctx context.Context, o startOptions) (string, error) {
+	host, provider, err := a.hostFor(o.host, o.provider)
 	if err != nil {
-		return err
-	}
-	provider, err := session.ParseProvider(o.provider)
-	if err != nil {
-		return err
-	}
-	if !host.Allows(string(provider)) {
-		return fmt.Errorf("host %q does not allow %s, it allows %s",
-			host.Name, provider, strings.Join(host.Providers, " and "))
+		return "", err
 	}
 	kind, err := registry.ParseKind(o.kind)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// A lead that passes --kind main by habit would get a child that sends
 	// as [main].
 	if (a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker) && kind != registry.KindWorker {
-		return fmt.Errorf("a %s can start only a worker", a.from.kind)
+		return "", fmt.Errorf("a %s can start only a worker", a.from.kind)
 	}
 
 	live, err := a.store.List(ctx, false)
 	if err != nil {
-		return err
+		return "", err
 	}
 	onHost, children := 0, 0
 	for _, s := range live {
@@ -305,9 +374,9 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 	}
 	switch {
 	case onHost >= host.MaxSessions:
-		return fmt.Errorf("host %q has %d live sessions and its cap is %d, stop one first", host.Name, onHost, host.MaxSessions)
+		return "", fmt.Errorf("host %q has %d live sessions and its cap is %d, stop one first", host.Name, onHost, host.MaxSessions)
 	case children >= a.cfg.MaxChildren:
-		return fmt.Errorf("session %s has %d live children and the cap is %d, stop one first", a.from.id, children, a.cfg.MaxChildren)
+		return "", fmt.Errorf("session %s has %d live children and the cap is %d, stop one first", a.from.id, children, a.cfg.MaxChildren)
 	}
 
 	id, token := registry.NewID(), registry.NewToken()
@@ -315,7 +384,7 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 	if kind != registry.KindMain {
 		role, err := roles.ReadFile("roles/" + string(kind) + ".md")
 		if err != nil {
-			return err
+			return "", err
 		}
 		message = strings.NewReplacer("{{id}}", id, "{{parent}}", a.from.tag).Replace(string(role)) + "\n" + o.brief
 		if a.cfg.Handbook != "" {
@@ -343,7 +412,7 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 		Env:      map[string]string{senderEnv: token},
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	// The Rex session runs now. A signal that cancels ctx must not stop the
@@ -368,7 +437,7 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 		Token:        token,
 	})
 	if err != nil {
-		return errors.Join(err, a.ctl.Stop(saveCtx, host.Server, created.RexSession))
+		return "", errors.Join(err, a.ctl.Stop(saveCtx, host.Server, created.RexSession))
 	}
 
 	status, actions, err := a.ctl.AwaitReady(ctx, host.Server, created.RexBlock)
@@ -391,12 +460,12 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 		// A session that is still up keeps its state, so ls asks Rex about it
 		// again and the caps still count it.
 		if stopErr := a.ctl.Stop(saveCtx, host.Server, created.RexSession); stopErr != nil {
-			return errors.Join(err, stopErr)
+			return "", errors.Join(err, stopErr)
 		}
-		return errors.Join(err, a.store.SetState(saveCtx, id, stateStopped, ""))
+		return "", errors.Join(err, a.store.SetState(saveCtx, id, stateStopped, ""))
 	}
 	if err := a.store.SetState(saveCtx, id, status.State, status.BlockedKind); err != nil {
-		return err
+		return "", err
 	}
 
 	line := id + " " + stateText(status.State, status.BlockedKind)
@@ -410,7 +479,7 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 	if o.goal != "" && notReady {
 		fmt.Fprintln(a.out, "  the goal was not set")
 	}
-	return nil
+	return id, nil
 }
 
 // ls asks Rex for the state of every live session at the same time, saves
