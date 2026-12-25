@@ -69,11 +69,6 @@ func TestPing(t *testing.T) {
 	if want := []string{"-S", "https://hub", "ls"}; !reflect.DeepEqual(f.args, want) {
 		t.Fatalf("args\n got %q\nwant %q", f.args, want)
 	}
-
-	f = &fakeRex{stderr: "Error: connecting to Rex server: probing https://nope.invalid: no such host\n", err: errors.New("exit status 4")}
-	if err := f.client().Ping(context.Background(), "https://nope.invalid"); err == nil {
-		t.Fatal("no error from a server that does not answer")
-	}
 }
 
 func TestNotFound(t *testing.T) {

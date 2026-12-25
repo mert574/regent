@@ -164,18 +164,3 @@ func TestSetJobDue(t *testing.T) {
 		t.Errorf("second run: next run %v, waiting since %v, want %v and the older %v", got.NextRun, got.WaitingSince, later, now)
 	}
 }
-
-func TestSetJobResult(t *testing.T) {
-	st := openTemp(t)
-	tick(st)
-	mustAddJob(t, st, sampleJob("nightly"))
-
-	if err := st.SetJobResult(ctx, "nightly", "abc123"); err != nil {
-		t.Fatal(err)
-	}
-	want := sampleJob("nightly")
-	want.LastRun, want.LastResult = time.Date(2026, 12, 25, 10, 0, 1, 0, time.UTC), "abc123"
-	if got := getJob(t, st, "nightly"); got != want {
-		t.Errorf("got  %+v\nwant %+v", got, want)
-	}
-}

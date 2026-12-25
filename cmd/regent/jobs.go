@@ -17,7 +17,6 @@ import (
 
 	"github.com/mert574/regent/internal/config"
 	"github.com/mert574/regent/internal/registry"
-	"github.com/mert574/regent/internal/session"
 )
 
 // jobTime is how the job commands print a next run, in local time.
@@ -33,8 +32,8 @@ func (a *app) jobAdd(ctx context.Context, job registry.Job) error {
 	}
 	if job.Host != "" {
 		_, _, err = a.hostFor(job.Host, job.Provider)
-	} else if _, err = session.ParseProvider(job.Provider); err == nil && len(a.hostsFor(job.Provider)) == 0 {
-		err = fmt.Errorf("no host allows %s", job.Provider)
+	} else if len(a.hostsFor(job.Provider)) == 0 {
+		err = fmt.Errorf("no host allows the provider %q", job.Provider)
 	}
 	if err != nil {
 		return err
@@ -217,11 +216,6 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 	waits := map[string]string{}
 	var errs []error
 	for _, job := range jobs {
-		// After a signal no other job starts.
-		if err := ctx.Err(); err != nil {
-			errs = append(errs, err)
-			break
-		}
 		names := []string{job.Host}
 		if job.Host == "" {
 			names = a.hostsFor(job.Provider)

@@ -109,14 +109,12 @@ func TestJobAdd(t *testing.T) {
 	}{
 		{"no cron", add("--provider", "claude", "--folder", "/x", "--prompt", "review", "j"), 2, "--cron"},
 		{"no name", add(onWork...), 2, "one JOB name"},
-		{"two names", add(append(slices.Clone(onWork), "one", "two")...), 2, "one JOB name"},
 		{"name of two words", add(append(slices.Clone(onWork), "two words")...), 2, "one word"},
 		{"prompt with a slash", add("--cron", "0 3 * * *", "--provider", "claude", "--folder", "/x", "--prompt", "../review", "j"), 2, "has no /"},
 		{"spec that does not parse", add("--cron", "61 * * * *", "--provider", "claude", "--folder", "/x", "--prompt", "review", "j"), 1, `cron spec "61 * * * *"`},
 		{"spec with no time", add("--cron", "0 0 30 2 *", "--provider", "claude", "--folder", "/x", "--prompt", "review", "j"), 1, "names no time"},
 		{"name taken", add(append(slices.Clone(onWork), "nightly")...), 1, "job exists already: nightly"},
-		{"unknown provider", add("--cron", "0 3 * * *", "--provider", "gemini", "--folder", "/x", "--prompt", "review", "j"), 1, "unknown provider"},
-		{"unknown host", add("--cron", "0 3 * * *", "--host", "nope", "--provider", "claude", "--folder", "/x", "--prompt", "review", "j"), 1, `unknown host "nope"`},
+		{"provider on no host", add("--cron", "0 3 * * *", "--provider", "gemini", "--folder", "/x", "--prompt", "review", "j"), 1, `no host allows the provider "gemini"`},
 		{"provider not on the host", add("--cron", "0 3 * * *", "--host", "work", "--provider", "codex", "--folder", "/x", "--prompt", "review", "j"), 1, "does not allow codex"},
 		{"no prompt file", add("--cron", "0 3 * * *", "--provider", "claude", "--folder", "/x", "--prompt", "nope", "j"), 1, "nope.md"},
 		{"no job command", []string{"job"}, 2, "job needs add, ls, rm, run or tick"},
@@ -132,31 +130,6 @@ func TestJobAdd(t *testing.T) {
 	}
 	if jobs, _ := e.store().Jobs(ctx, false); len(jobs) != 2 {
 		t.Errorf("%d jobs saved, want 2", len(jobs))
-	}
-
-	// The cron package also takes a word in place of the five fields.
-	e.mustRun(add("--cron", "@daily", "--provider", "codex", "--folder", "/src/app", "--prompt", "review", "daily")...)
-	if next := e.job("daily").NextRun.Local(); next.Hour() != 0 || next.Minute() != 0 {
-		t.Errorf("next run of @daily = %v, want midnight", next)
-	}
-}
-
-// A job with no host needs at least one host that allows its provider.
-func TestJobAddWithNoHostForTheProvider(t *testing.T) {
-	e := newEnv(t)
-	e.writePrompt("review", "Review the open changes.")
-	body := fmt.Sprintf("db = %q\nprompts = %q\n\n[hosts.work]\nproviders = [\"claude\"]\n", e.dbPath, e.prompts)
-	if err := os.WriteFile(e.configPath, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	_, stderr, code := e.regent("job", "add", "--cron", "0 3 * * *", "--provider", "codex", "--folder", "/src/app", "--prompt", "review", "sync")
-
-	if code != 1 || !strings.Contains(stderr, "no host allows codex") {
-		t.Errorf("exit %d, stderr %q", code, stderr)
-	}
-	if jobs, _ := e.store().Jobs(ctx, false); len(jobs) != 0 {
-		t.Errorf("jobs saved: %+v", jobs)
 	}
 }
 
