@@ -1,0 +1,13 @@
+# Copy to ~/.config/regent/config.toml
+
+db  = "~/.local/share/regent/regent.db"   # optional, this is the default
+rex = "rex"                               # optional, path of the rex binary
+
+# server is the value for `rex -S`. Leave it out for the local Rex server.
+[hosts.work]
+server    = "https://work-mac.example.ts.net"
+providers = ["claude"]
+
+[hosts.personal]
+server    = "https://personal-mac.example.ts.net"
+providers = ["codex"]
