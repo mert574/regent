@@ -31,8 +31,8 @@ type Job struct {
 	// LastRun is the time the last run ended. It is zero when the job never
 	// ran.
 	LastRun time.Time
-	// LastResult is the id of the session the last run started, or the text
-	// of the error when the start failed.
+	// LastResult is the id of the session the last run started. When the
+	// start failed it is the text of the error.
 	LastResult string
 }
 

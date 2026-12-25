@@ -89,7 +89,7 @@ func TestSetJobWaitingAndClaim(t *testing.T) {
 	}
 	at := time.Date(2026, 12, 26, 3, 0, 0, 0, time.UTC)
 
-	// c waits longer than a, and b does not wait.
+	// c waits longer than a. b does not wait.
 	for name, since := range map[string]time.Time{"a": at.Add(time.Minute), "c": at} {
 		if err := st.SetJobWaiting(ctx, name, since); err != nil {
 			t.Fatal(err)

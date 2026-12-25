@@ -1,4 +1,5 @@
-// Package registry stores one record per session in a SQLite file.
+// Package registry stores one record per session and one record per scheduled
+// job in a SQLite file.
 //
 // The file is opened in WAL mode with a busy timeout, so other programs can
 // read it while regent writes to it. Times are saved as UTC text with
@@ -148,8 +149,9 @@ type Store struct {
 }
 
 // Open opens the registry file at path. It creates the folder, the file and
-// the table when they are missing, so it also works on a file that exists. A
-// file made by an older regent gets the columns it does not have yet.
+// the tables when they are missing, so it also works on a file that exists. A
+// file made by an older regent gets the tables and columns it does not have
+// yet.
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
