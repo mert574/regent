@@ -385,6 +385,14 @@ func (c *Control) Transcript(ctx context.Context, server, block string) (string,
 	return c.rex.Capture(ctx, server, block)
 }
 
+// Ping reports whether the Rex server answers. It returns nil when it does.
+// A session can start on a server only when that server answers. Pass a ctx
+// with a timeout, because Rex waits about 10 seconds for an address that
+// nothing listens on.
+func (c *Control) Ping(ctx context.Context, server string) error {
+	return c.rex.Ping(ctx, server)
+}
+
 // Stop kills the Rex session and the CLI in it. Stopping a session that is
 // already gone is not an error.
 func (c *Control) Stop(ctx context.Context, server, rexSession string) error {

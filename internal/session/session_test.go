@@ -482,6 +482,19 @@ func TestStatusOtherFailureIsAnError(t *testing.T) {
 	}
 }
 
+func TestPing(t *testing.T) {
+	f := &fakeRex{}
+	if err := f.control().Ping(context.Background(), "hub"); err != nil {
+		t.Fatal(err)
+	}
+	wantCall(t, f.calls[0], "-S", "hub", "ls")
+
+	f = &fakeRex{stderr: map[string]string{"ls": "Error: connecting to Rex server: no such host"}}
+	if err := f.control().Ping(context.Background(), "https://nope"); err == nil {
+		t.Fatal("no error from a server that does not answer")
+	}
+}
+
 func TestStop(t *testing.T) {
 	f := &fakeRex{}
 	if err := f.control().Stop(context.Background(), "hub", "session:s1"); err != nil {

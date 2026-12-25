@@ -147,6 +147,14 @@ func (c *Client) Copy(ctx context.Context, server, pattern, dir string) error {
 	return err
 }
 
+// Ping asks the server for its list of sessions and drops the answer. It
+// returns nil when the server answered. An address that nothing listens on
+// makes rex wait about 10 seconds, so pass a ctx with a shorter timeout.
+func (c *Client) Ping(ctx context.Context, server string) error {
+	_, err := c.run(ctx, server, "ls")
+	return err
+}
+
 // Kill ends session and every program that runs in it.
 func (c *Client) Kill(ctx context.Context, server, session string) error {
 	_, err := c.run(ctx, server, "kill", session)
