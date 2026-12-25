@@ -3,6 +3,9 @@ package session
 import (
 	"context"
 	"errors"
+	"os"
+	"path"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
@@ -68,8 +71,8 @@ func blocked(id, kind string) string {
 type fakeRex struct {
 	statuses    []string
 	screens     []string
-	stderr      map[string]string  // subcommand -> stderr, the call then fails
-	cancel      context.CancelFunc // called by the first sleep
+	remote      map[string]string // files on the server for cp, path under the home folder -> content
+	stderr      map[string]string // subcommand -> stderr, the call then fails
 	calls       [][]string
 	sleeps      []time.Duration
 	statusSeen  int
@@ -96,6 +99,20 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 		i := min(f.screensSeen, len(f.screens)-1)
 		f.screensSeen++
 		return []byte(f.screens[i]), nil, nil
+	case "cp":
+		pattern, dir := strings.TrimPrefix(args[len(args)-2], ":"), args[len(args)-1]
+		copied := false
+		for name, content := range f.remote {
+			if ok, _ := path.Match(pattern, name); ok {
+				if err := os.WriteFile(filepath.Join(dir, path.Base(name)), []byte(content), 0o600); err != nil {
+					return nil, nil, err
+				}
+				copied = true
+			}
+		}
+		if !copied {
+			return nil, []byte("Error: not found: /home/me/" + pattern + " matches nothing"), errors.New("exit status 1")
+		}
 	}
 	return nil, nil, nil
 }
@@ -103,12 +120,9 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 func (f *fakeRex) control() *Control {
 	return &Control{
 		rex: &rex.Client{Exec: f.exec},
-		sleep: func(ctx context.Context, d time.Duration) error {
+		sleep: func(_ context.Context, d time.Duration) error {
 			f.sleeps = append(f.sleeps, d)
-			if f.cancel != nil {
-				f.cancel()
-			}
-			return ctx.Err()
+			return nil
 		},
 	}
 }
@@ -156,11 +170,12 @@ func wantCall(t *testing.T, got []string, want ...string) {
 	}
 }
 
-func TestStartClaudeCommandLine(t *testing.T) {
-	f := &fakeRex{statuses: []string{one("working")}}
+func TestCreateClaudeCommandLine(t *testing.T) {
+	f := &fakeRex{}
 	prompt := "fix the bug in `main.go`\nand say \"done\" $HOME"
-	got, err := f.control().Start(context.Background(), StartRequest{
+	got, err := f.control().Create(context.Background(), StartRequest{
 		Server: "https://work", Label: "regent-abc123", Folder: "/src/app", Provider: Claude, Prompt: prompt,
+		Env: map[string]string{"REGENT_SENDER": "abc123"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -169,50 +184,47 @@ func TestStartClaudeCommandLine(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(id) {
 		t.Fatalf("CLISessionID = %q, want a version 4 UUID", id)
 	}
-	wantCall(t, f.calls[0], "-S", "https://work", "new", "regent-abc123", "-c", "/src/app", "--json", "--",
-		"claude", "--disallowedTools", "AskUserQuestion", "--session-id", id, prompt)
-	want := Started{RexSession: "session:s1", RexBlock: "block:b1", CLISessionID: id, Status: Status{State: "working"}}
-	if !reflect.DeepEqual(got, want) {
+	if got != (Created{RexSession: "session:s1", RexBlock: "block:b1", CLISessionID: id}) {
 		t.Fatalf("got %+v", got)
 	}
-	if len(f.sleeps) != 0 {
-		t.Fatalf("slept %v", f.sleeps)
+	// Create does not wait for the CLI, so rex new is its only call.
+	if len(f.calls) != 1 {
+		t.Fatalf("calls = %q", f.calls)
 	}
+	wantCall(t, f.calls[0], "-S", "https://work", "new", "regent-abc123", "-c", "/src/app", "--json", "--env", "REGENT_SENDER=abc123", "--",
+		"claude", "--disallowedTools", "AskUserQuestion", "--session-id", id, prompt)
 }
 
-func TestStartCodexCommandLine(t *testing.T) {
-	f := &fakeRex{statuses: []string{one("working")}}
-	got, err := f.control().Start(context.Background(), StartRequest{Label: "regent-abc123", Folder: `/src/my "app"\x`, Provider: Codex, Prompt: "hello there"})
+func TestCreateCodexCommandLine(t *testing.T) {
+	f := &fakeRex{}
+	got, err := f.control().Create(context.Background(), StartRequest{Label: "regent-abc123", Folder: `/src/my "app"\x`, Provider: Codex, Prompt: "hello there"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantCall(t, f.calls[0], "new", "regent-abc123", "-c", `/src/my "app"\x`, "--json", "--",
-		"codex", "-c", `projects={"/src/my \"app\"\\x"={trust_level="trusted"}}`, "hello there")
+		"codex", "-c", `projects={"/src/my \"app\"\\x"={trust_level="trusted"}}`, "-c", "check_for_update_on_startup=false", "hello there")
 	if got.CLISessionID != "" {
 		t.Fatalf("CLISessionID = %q", got.CLISessionID)
 	}
 }
 
-func TestStartEmptyPromptLeavesTheArgumentOut(t *testing.T) {
-	f := &fakeRex{statuses: []string{one("idle")}}
-	got, err := f.control().Start(context.Background(), StartRequest{Label: "l", Folder: "/src/app", Provider: Codex})
-	if err != nil {
+func TestCreateEmptyPromptLeavesTheArgumentOut(t *testing.T) {
+	f := &fakeRex{}
+	if _, err := f.control().Create(context.Background(), StartRequest{Label: "l", Folder: "/src/app", Provider: Codex}); err != nil {
 		t.Fatal(err)
 	}
-	wantCall(t, f.calls[0], "new", "l", "-c", "/src/app", "--json", "--", "codex", "-c", `projects={"/src/app"={trust_level="trusted"}}`)
-	if got.Status.State != "idle" {
-		t.Fatalf("state = %q", got.Status.State)
-	}
+	wantCall(t, f.calls[0], "new", "l", "-c", "/src/app", "--json", "--",
+		"codex", "-c", `projects={"/src/app"={trust_level="trusted"}}`, "-c", "check_for_update_on_startup=false")
 }
 
-func TestStartRefusesBadInput(t *testing.T) {
+func TestCreateRefusesBadInput(t *testing.T) {
 	for _, req := range []StartRequest{
 		{Label: "l", Provider: Claude, Prompt: "--help me"},
 		{Label: "l", Provider: Codex, Prompt: "logout"},
 		{Label: "l", Provider: "gemini", Prompt: "say hi"},
 	} {
 		f := &fakeRex{}
-		if _, err := f.control().Start(context.Background(), req); err == nil {
+		if _, err := f.control().Create(context.Background(), req); err == nil {
 			t.Fatalf("%+v: no error", req)
 		}
 		if len(f.calls) != 0 {
@@ -221,24 +233,45 @@ func TestStartRefusesBadInput(t *testing.T) {
 	}
 }
 
-func TestStartTimeoutReturnsStarting(t *testing.T) {
+func TestCreateKillsByLabelWhenRexNewFails(t *testing.T) {
+	f := &fakeRex{stderr: map[string]string{"new": "Error: request timed out", "kill": "Error: kill went wrong"}}
+	_, err := f.control().Create(context.Background(), StartRequest{Server: "hub", Label: "regent-abc123", Provider: Claude, Prompt: "say hi"})
+	if err == nil || !strings.Contains(err.Error(), "request timed out") || !strings.Contains(err.Error(), "kill went wrong") {
+		t.Fatalf("err = %v, want both failures in it", err)
+	}
+	wantCall(t, f.calls[len(f.calls)-1], "-S", "hub", "kill", "regent-abc123")
+}
+
+func TestCreateKillsByLabelAfterCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f := &fakeRex{}
+	_, err := f.control().Create(ctx, StartRequest{Label: "regent-abc123", Provider: Claude, Prompt: "say hi"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+	// The fake fails every call that gets a cancelled context and does not note it.
+	if len(f.calls) != 1 {
+		t.Fatalf("calls = %q", f.calls)
+	}
+	wantCall(t, f.calls[0], "kill", "regent-abc123")
+}
+
+func TestAwaitReadyTimeoutReturnsStarting(t *testing.T) {
 	f := &fakeRex{statuses: []string{noRecord}}
-	got, err := f.control().Start(context.Background(), StartRequest{Label: "l", Provider: Claude, Prompt: "say hi"})
+	status, actions, err := f.control().AwaitReady(context.Background(), "", "block:b1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != (Status{State: "starting"}) || got.RexSession != "session:s1" {
-		t.Fatalf("got %+v", got)
+	if status != (Status{State: "starting"}) || len(actions) != 0 {
+		t.Fatalf("got %+v, %q", status, actions)
 	}
 	if f.slept() != 30*time.Second {
 		t.Fatalf("slept %v", f.slept())
 	}
-	if f.count("kill") != 0 {
-		t.Fatal("session was killed on timeout")
-	}
 }
 
-func TestStartAnswersStartupPrompts(t *testing.T) {
+func TestAwaitReadyAnswersStartupPrompts(t *testing.T) {
 	cases := []struct {
 		name       string
 		id         string
@@ -254,26 +287,26 @@ func TestStartAnswersStartupPrompts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		f := &fakeRex{statuses: []string{noRecord, blocked(tc.id, "permission"), one("working")}, screens: tc.screens}
-		got, err := f.control().Start(context.Background(), StartRequest{Server: "hub", Label: "l", Provider: Claude, Prompt: "say hi"})
+		status, actions, err := f.control().AwaitReady(context.Background(), "hub", "block:b1")
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if got.Status.State != "working" {
-			t.Fatalf("%s: state = %q", tc.name, got.Status.State)
+		if status.State != "working" {
+			t.Fatalf("%s: state = %q", tc.name, status.State)
 		}
 		if !reflect.DeepEqual(f.keys(), tc.wantKeys) {
 			t.Fatalf("%s: keys = %q", tc.name, f.keys())
 		}
-		if !reflect.DeepEqual(got.Actions, []string{tc.wantAction}) {
-			t.Fatalf("%s: actions = %q", tc.name, got.Actions)
+		if !reflect.DeepEqual(actions, []string{tc.wantAction}) {
+			t.Fatalf("%s: actions = %q", tc.name, actions)
 		}
 		// The screen is read before the first key.
-		wantCall(t, f.calls[3], "-S", "hub", "capture", "-b", "block:b1", "--trim", "--unwrap")
+		wantCall(t, f.calls[2], "-S", "hub", "capture", "-b", "block:b1", "--trim", "--unwrap")
 		wantCall(t, f.calls[len(f.calls)-2], "-S", "hub", "send-key", "-b", "block:b1", "enter")
 	}
 }
 
-func TestStartSendsNoKeyAtOtherPrompts(t *testing.T) {
+func TestAwaitReadySendsNoKeyAtOtherPrompts(t *testing.T) {
 	cases := []struct {
 		name   string
 		id     string
@@ -290,133 +323,119 @@ func TestStartSendsNoKeyAtOtherPrompts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		f := &fakeRex{statuses: []string{blocked(tc.id, "question")}, screens: []string{tc.screen}}
-		got, err := f.control().Start(context.Background(), StartRequest{Label: "l", Provider: Codex, Prompt: "say hi"})
+		status, actions, err := f.control().AwaitReady(context.Background(), "", "block:b1")
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if got.Status != (Status{State: "blocked", BlockedKind: "question", BlockedID: tc.id}) {
-			t.Fatalf("%s: got %+v", tc.name, got.Status)
+		if status != (Status{State: "blocked", BlockedKind: "question", BlockedID: tc.id}) {
+			t.Fatalf("%s: got %+v", tc.name, status)
 		}
-		if len(f.keys()) != 0 || len(got.Actions) != 0 {
-			t.Fatalf("%s: keys %q, actions %q", tc.name, f.keys(), got.Actions)
+		if len(f.keys()) != 0 || len(actions) != 0 {
+			t.Fatalf("%s: keys %q, actions %q", tc.name, f.keys(), actions)
 		}
 	}
 }
 
-func TestStartStopsPressingWhenTheCursorDoesNotMove(t *testing.T) {
+func TestAwaitReadyStopsPressingWhenTheCursorDoesNotMove(t *testing.T) {
 	f := &fakeRex{statuses: []string{blocked("startup/hooks", "permission")}, screens: []string{hooksOnReview}}
-	got, err := f.control().Start(context.Background(), StartRequest{Label: "l", Provider: Codex, Prompt: "say hi"})
+	status, actions, err := f.control().AwaitReady(context.Background(), "", "block:b1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != (Status{State: "blocked", BlockedKind: "permission", BlockedID: "startup/hooks"}) {
-		t.Fatalf("got %+v", got.Status)
+	if status != (Status{State: "blocked", BlockedKind: "permission", BlockedID: "startup/hooks"}) {
+		t.Fatalf("got %+v", status)
 	}
-	if !reflect.DeepEqual(f.keys(), []string{"down"}) || len(got.Actions) != 0 {
-		t.Fatalf("keys = %q, actions = %q", f.keys(), got.Actions)
+	if !reflect.DeepEqual(f.keys(), []string{"down"}) || len(actions) != 0 {
+		t.Fatalf("keys = %q, actions = %q", f.keys(), actions)
 	}
 }
 
-func TestStartAnswersAPromptOnce(t *testing.T) {
+func TestAwaitReadyAnswersAPromptOnce(t *testing.T) {
 	f := &fakeRex{statuses: []string{blocked("", "permission")}, screens: []string{claudeTrustOnYes}}
-	got, err := f.control().Start(context.Background(), StartRequest{Label: "l", Provider: Claude})
+	status, _, err := f.control().AwaitReady(context.Background(), "", "block:b1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != (Status{State: "blocked", BlockedKind: "permission"}) {
-		t.Fatalf("got %+v", got.Status)
+	if status != (Status{State: "blocked", BlockedKind: "permission"}) {
+		t.Fatalf("got %+v", status)
 	}
 	if !reflect.DeepEqual(f.keys(), []string{"enter"}) || f.slept() != 30*time.Second {
 		t.Fatalf("keys = %q, slept %v", f.keys(), f.slept())
 	}
 }
 
-func TestStartKillsTheSessionWhenTheWaitFails(t *testing.T) {
-	f := &fakeRex{stderr: map[string]string{"block": "Error: connecting to Rex server: no such host"}}
-	_, err := f.control().Start(context.Background(), StartRequest{Server: "hub", Label: "regent-abc123", Provider: Claude, Prompt: "say hi"})
-	if err == nil || !strings.Contains(err.Error(), "regent-abc123 (session:s1)") {
-		t.Fatalf("err = %v, want the label and the session id in it", err)
+func TestAwaitReadyLeavesTheKillToTheCaller(t *testing.T) {
+	cases := map[string]string{
+		"Error: connecting to Rex server: no such host": "no such host",
+		`Error: block target "block:b1" not found`:      "exited right after start",
 	}
-	wantCall(t, f.calls[len(f.calls)-1], "-S", "hub", "kill", "session:s1")
+	for stderr, want := range cases {
+		f := &fakeRex{stderr: map[string]string{"block": stderr}}
+		_, _, err := f.control().AwaitReady(context.Background(), "", "block:b1")
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want %q in it", err, want)
+		}
+		if f.count("kill") != 0 {
+			t.Fatalf("calls = %q, want no kill", f.calls)
+		}
+	}
 }
 
-func TestStartReportsAKillThatFailed(t *testing.T) {
-	f := &fakeRex{stderr: map[string]string{"block": "Error: no such host", "kill": "Error: kill went wrong"}}
-	_, err := f.control().Start(context.Background(), StartRequest{Label: "l", Provider: Claude, Prompt: "say hi"})
-	if err == nil || !strings.Contains(err.Error(), "no such host") || !strings.Contains(err.Error(), "kill went wrong") {
-		t.Fatalf("err = %v, want both failures in it", err)
+func TestSendTypesTheTagAndTheTextInOneWrite(t *testing.T) {
+	cases := map[string]string{
+		"one line":  "[lead abc123] one line",
+		"one\ntwo":  "[lead abc123] \x1b[200~one\ntwo\x1b[201~",
+		"one\rtwo":  "[lead abc123] \x1b[200~one\rtwo\x1b[201~",
+		"one\r\n\n": "[lead abc123] \x1b[200~one\r\n\n\x1b[201~",
+	}
+	for text, want := range cases {
+		f := &fakeRex{}
+		if err := f.control().Send(context.Background(), "hub", "block:b1", Claude, "[lead abc123]", text); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.calls) != 2 {
+			t.Fatalf("%q: calls = %q", text, f.calls)
+		}
+		wantCall(t, f.calls[0], "-S", "hub", "send", "-b", "block:b1", "--", want)
+		wantCall(t, f.calls[1], "-S", "hub", "send-key", "-b", "block:b1", "enter")
+		if len(f.sleeps) != 0 {
+			t.Fatalf("slept %v", f.sleeps)
+		}
 	}
 }
 
-func TestStartSaysWhenTheCLIExited(t *testing.T) {
-	f := &fakeRex{stderr: map[string]string{"block": `Error: block target "block:b1" not found`}}
-	_, err := f.control().Start(context.Background(), StartRequest{Label: "l", Provider: Codex, Prompt: "say hi"})
-	if err == nil || !strings.Contains(err.Error(), "exited right after start") {
-		t.Fatalf("err = %v", err)
-	}
-	wantCall(t, f.calls[len(f.calls)-1], "kill", "session:s1")
-}
-
-func TestStartKillsByLabelWhenRexNewFails(t *testing.T) {
-	f := &fakeRex{stderr: map[string]string{"new": "Error: request timed out"}}
-	_, err := f.control().Start(context.Background(), StartRequest{Label: "regent-abc123", Provider: Claude, Prompt: "say hi"})
-	if err == nil || !strings.Contains(err.Error(), "request timed out") {
-		t.Fatalf("err = %v", err)
-	}
-	wantCall(t, f.calls[len(f.calls)-1], "kill", "regent-abc123")
-}
-
-func TestStartKillsTheSessionAfterCancel(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	f := &fakeRex{statuses: []string{noRecord}, cancel: cancel}
-	_, err := f.control().Start(ctx, StartRequest{Label: "l", Provider: Claude, Prompt: "say hi"})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v", err)
-	}
-	// The fake fails every call that gets a cancelled context.
-	wantCall(t, f.calls[len(f.calls)-1], "kill", "session:s1")
-}
-
-func TestSendClaude(t *testing.T) {
-	f := &fakeRex{}
-	if err := f.control().Send(context.Background(), "hub", "block:b1", Claude, "-do the thing"); err != nil {
-		t.Fatal(err)
-	}
-	if len(f.calls) != 2 {
-		t.Fatalf("calls = %q", f.calls)
-	}
-	wantCall(t, f.calls[0], "-S", "hub", "send", "-b", "block:b1", "--", "-do the thing")
-	wantCall(t, f.calls[1], "-S", "hub", "send-key", "-b", "block:b1", "enter")
-	if len(f.sleeps) != 0 {
-		t.Fatalf("slept %v", f.sleeps)
+func TestSendWithoutATagTypesTheTextAlone(t *testing.T) {
+	for _, text := range []string{"/goal the tests pass, or you have asked your lead a question", "-do the thing"} {
+		f := &fakeRex{}
+		if err := f.control().Send(context.Background(), "", "block:b1", Claude, "", text); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.calls) != 2 {
+			t.Fatalf("calls = %q", f.calls)
+		}
+		wantCall(t, f.calls[0], "send", "-b", "block:b1", "--", text)
+		wantCall(t, f.calls[1], "send-key", "-b", "block:b1", "enter")
 	}
 }
 
 func TestSendCodexWaitsBeforeEnter(t *testing.T) {
 	f := &fakeRex{}
-	if err := f.control().Send(context.Background(), "", "block:b1", Codex, "hello"); err != nil {
+	if err := f.control().Send(context.Background(), "", "block:b1", Codex, "[main]", "hello"); err != nil {
 		t.Fatal(err)
 	}
-	wantCall(t, f.calls[0], "send", "-b", "block:b1", "--", "hello")
+	wantCall(t, f.calls[0], "send", "-b", "block:b1", "--", "[main] hello")
 	wantCall(t, f.calls[1], "send-key", "-b", "block:b1", "enter")
 	if !reflect.DeepEqual(f.sleeps, []time.Duration{2 * time.Second}) {
 		t.Fatalf("sleeps = %v", f.sleeps)
 	}
 }
 
-func TestSendWrapsNewlinesInBracketedPaste(t *testing.T) {
-	f := &fakeRex{}
-	if err := f.control().Send(context.Background(), "", "block:b1", Claude, "one\ntwo"); err != nil {
-		t.Fatal(err)
-	}
-	wantCall(t, f.calls[0], "send", "-b", "block:b1", "--", "\x1b[200~one\ntwo\x1b[201~")
-	wantCall(t, f.calls[1], "send-key", "-b", "block:b1", "enter")
-}
-
-func TestSendRefusesEmptyText(t *testing.T) {
-	f := &fakeRex{}
-	if err := f.control().Send(context.Background(), "", "block:b1", Claude, ""); err == nil || len(f.calls) != 0 {
-		t.Fatalf("err = %v, calls = %q", err, f.calls)
+func TestSendRefusesEmptyTextAndEscape(t *testing.T) {
+	for _, text := range []string{"", "one\x1b[201~two\nthree"} {
+		f := &fakeRex{}
+		if err := f.control().Send(context.Background(), "", "block:b1", Claude, "[main]", text); err == nil || len(f.calls) != 0 {
+			t.Fatalf("%q: err = %v, calls = %q", text, err, f.calls)
+		}
 	}
 }
 

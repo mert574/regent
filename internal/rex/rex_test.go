@@ -25,14 +25,16 @@ func (f *fakeRex) client() *Client {
 
 func TestNewSession(t *testing.T) {
 	f := &fakeRex{stdout: `{"session_id":"session:s1","initial_windows":[{"window_id":"window:w1","block_ids":["block:b1"],"revision":1}]}`}
-	got, err := f.client().NewSession(context.Background(), "https://hub", "regent-abc", "/work", []string{"claude", "--flag", "say 'hi' $HOME\nline two"})
+	env := map[string]string{"REGENT_SENDER": "abc123", "A": "two words"}
+	got, err := f.client().NewSession(context.Background(), "https://hub", "regent-abc", "/work", env, []string{"claude", "--flag", "say 'hi' $HOME\nline two"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != (Session{ID: "session:s1", Block: "block:b1"}) {
 		t.Fatalf("got %+v", got)
 	}
-	want := []string{"-S", "https://hub", "new", "regent-abc", "-c", "/work", "--json", "--", "claude", "--flag", "say 'hi' $HOME\nline two"}
+	want := []string{"-S", "https://hub", "new", "regent-abc", "-c", "/work", "--json", "--env", "A=two words", "--env", "REGENT_SENDER=abc123",
+		"--", "claude", "--flag", "say 'hi' $HOME\nline two"}
 	if !reflect.DeepEqual(f.args, want) {
 		t.Fatalf("args\n got %q\nwant %q", f.args, want)
 	}
@@ -41,7 +43,7 @@ func TestNewSession(t *testing.T) {
 func TestNewSessionBadOutput(t *testing.T) {
 	for _, out := range []string{"not json", `{"session_id":"session:s1","initial_windows":[]}`, `{"initial_windows":[{"block_ids":["block:b1"]}]}`} {
 		f := &fakeRex{stdout: out}
-		if _, err := f.client().NewSession(context.Background(), "", "label", "/work", []string{"claude"}); err == nil {
+		if _, err := f.client().NewSession(context.Background(), "", "label", "/work", nil, []string{"claude"}); err == nil {
 			t.Fatalf("no error for output %q", out)
 		}
 	}
@@ -64,6 +66,7 @@ func TestNotFound(t *testing.T) {
 		`Error: block target "block:00000000-0000-0000-0000-000000000000" not found`,
 		`Error: block target "block:does-not-exist" not found: "block:does-not-exist" is not a valid block ID`,
 		`Error: session target "nope" not found`,
+		`Error: not found: /home/me/.claude/projects/*/no-such-id.jsonl matches nothing`,
 	}
 	for _, text := range texts {
 		f := &fakeRex{stderr: text + "\n", err: errors.New("exit status 3")}

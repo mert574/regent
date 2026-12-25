@@ -3,7 +3,8 @@
 //
 // Rex is a terminal multiplexer. Every session started here is one Rex session
 // with one terminal block. The CLI runs in that block. A Control starts the
-// CLI, types into it, reads its screen and state and kills it.
+// CLI, types into it, reads its screen, its state and its last answer and
+// kills it.
 //
 // The methods take the Rex server to talk to. An empty server means the Rex
 // server on this machine.
@@ -66,13 +67,13 @@ type Status struct {
 	BlockedID string
 }
 
-// StartRequest describes the session that Start makes.
+// StartRequest describes the session that Create makes.
 type StartRequest struct {
 	// Server is the Rex server to start the session on.
 	Server string
 	// Label is the name of the new Rex session.
 	Label string
-	// Folder is the working directory of the CLI. Start tells Codex to trust
+	// Folder is the working directory of the CLI. Create tells Codex to trust
 	// it.
 	Folder string
 	// Provider is the CLI to run.
@@ -82,25 +83,51 @@ type StartRequest struct {
 	// one word is refused, because the CLI would read it as a flag or as a
 	// subcommand.
 	Prompt string
+	// Env holds variables to add to the environment of the CLI. Rex saves
+	// them with the session.
+	Env map[string]string
 }
 
-// Started is the result of Start.
-type Started struct {
+// Created is the result of Create.
+type Created struct {
 	// RexSession is the id of the Rex session. Pass it to Stop.
 	RexSession string
 	// RexBlock is the id of the terminal block the CLI runs in. Pass it to
-	// Send, Status and Transcript.
+	// AwaitReady, Send, Status and Transcript.
 	RexBlock string
 	// CLISessionID is the id the CLI itself knows the session by. Claude gets
-	// a new one from Start. Codex takes no id at start, so for Codex it is
-	// empty.
+	// a new one from Create. Codex makes its own id later, so for Codex it
+	// is empty. LastAnswer finds it.
 	CLISessionID string
-	// Status is the state of the session at the time Start returned.
-	Status Status
-	// Actions lists the startup prompts that Start answered, with one short
-	// line for each answer.
-	Actions []string
 }
+
+// ReadRequest names the session that LastAnswer reads.
+type ReadRequest struct {
+	// Server is the Rex server the session runs on.
+	Server string
+	// Provider is the CLI of the session.
+	Provider Provider
+	// CLISessionID is the id from Created or from an earlier Answer. It can
+	// be empty for a Codex session. LastAnswer then finds the session by
+	// Folder and StartedAt.
+	CLISessionID string
+	// Folder is the working directory the session was started in.
+	Folder string
+	// StartedAt is the time the session was started.
+	StartedAt time.Time
+}
+
+// Answer is the result of LastAnswer.
+type Answer struct {
+	// Text is the last answer of the CLI.
+	Text string
+	// CLISessionID is the id the CLI knows the session by. Save it and pass it
+	// in the next ReadRequest.
+	CLISessionID string
+}
+
+// ErrNoAnswer is returned by LastAnswer when the session has no answer yet.
+var ErrNoAnswer = errors.New("session has not answered yet")
 
 const (
 	pollInterval    = 500 * time.Millisecond
@@ -112,11 +139,11 @@ const (
 	killTimeout     = 10 * time.Second
 )
 
-// startupPrompt is a prompt that Start answers on its own.
+// startupPrompt is a prompt that AwaitReady answers on its own.
 type startupPrompt struct {
 	title  string // text that must also be on the screen, empty for none
 	choice string // the line to pick
-	action string // the line for Started.Actions
+	action string // the line AwaitReady returns for the answer
 }
 
 // The key is the id of the blocked record. Claude gives its trust prompt no id.
@@ -142,31 +169,21 @@ func New(rexBin string) *Control {
 	return &Control{rex: rex.New(rexBin), sleep: sleep}
 }
 
-// Start runs the CLI of req.Provider in a new Rex session and waits until the
-// CLI is up.
+// Create runs the CLI of req.Provider in a new Rex session and returns at
+// once. The CLI is still starting at that point. Call AwaitReady next.
 //
 // Claude runs without its question dialog, so it asks its questions as plain
-// text. Codex is told to trust req.Folder for this run. That saves nothing on
-// the machine.
+// text. Codex is told to trust req.Folder for this run and to skip its update
+// check. That saves nothing on the machine.
 //
-// Start waits up to 30 seconds for the CLI to report a state. In that time it
-// answers three startup prompts. They are the prompt of Claude that asks to
-// trust the folder, the same prompt of Codex and the Codex prompt about hooks.
-// On each of them Start picks the choice that trusts. It answers a prompt at
-// most once and adds a line to Started.Actions for every answer. Start leaves
-// any other prompt alone and returns with the state "blocked".
-//
-// If the CLI reports nothing in time, Start returns the state "starting" with
-// no error. The session keeps running and Status shows how it goes on.
-//
-// If Start fails, it kills the Rex session it made before it returns. The
-// error names that session. When the kill fails too, the error says so.
-func (c *Control) Start(ctx context.Context, req StartRequest) (Started, error) {
+// When Rex reports a failure, the session may exist anyway. Create then makes
+// one try to kill a session with the label of the request.
+func (c *Control) Create(ctx context.Context, req StartRequest) (Created, error) {
 	switch {
 	case strings.HasPrefix(req.Prompt, "-"):
-		return Started{}, errors.New(`prompt must not start with "-", because the CLI would read it as a flag`)
+		return Created{}, errors.New(`prompt must not start with "-", because the CLI would read it as a flag`)
 	case req.Prompt != "" && !strings.ContainsFunc(req.Prompt, unicode.IsSpace):
-		return Started{}, errors.New("prompt must have more than one word, because the CLI would read one word as a subcommand")
+		return Created{}, errors.New("prompt must have more than one word, because the CLI would read one word as a subcommand")
 	}
 	var command []string
 	var cliSessionID string
@@ -178,39 +195,46 @@ func (c *Control) Start(ctx context.Context, req StartRequest) (Started, error) 
 	case Codex:
 		// The folder is a TOML string. Codex still asks when it is not the real path.
 		folder := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(req.Folder)
-		command = []string{"codex", "-c", `projects={"` + folder + `"={trust_level="trusted"}}`}
+		command = []string{"codex", "-c", `projects={"` + folder + `"={trust_level="trusted"}}`, "-c", "check_for_update_on_startup=false"}
 	default:
-		return Started{}, fmt.Errorf("unknown provider %q, want claude or codex", req.Provider)
+		return Created{}, fmt.Errorf("unknown provider %q, want claude or codex", req.Provider)
 	}
 	if req.Prompt != "" {
 		command = append(command, req.Prompt)
 	}
 
-	// The kill has to run when ctx is cancelled too.
-	kill := func(rexSession string) error {
+	created, err := c.rex.NewSession(ctx, req.Server, req.Label, req.Folder, req.Env, command)
+	if err != nil {
+		// The kill has to run when ctx is cancelled too.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
 		defer cancel()
-		if err := c.Stop(ctx, req.Server, rexSession); err != nil {
-			return fmt.Errorf("killing Rex session %s: %w", rexSession, err)
+		if killErr := c.Stop(ctx, req.Server, req.Label); killErr != nil {
+			err = errors.Join(err, fmt.Errorf("killing Rex session %s: %w", req.Label, killErr))
 		}
-		return nil
+		return Created{}, err
 	}
-
-	created, err := c.rex.NewSession(ctx, req.Server, req.Label, req.Folder, command)
-	if err != nil {
-		// Rex may have made the session before the call failed.
-		return Started{}, errors.Join(err, kill(req.Label))
-	}
-	status, actions, err := c.waitForStart(ctx, req.Server, created.Block)
-	if err != nil {
-		err = fmt.Errorf("%s did not start in Rex session %s (%s): %w", req.Provider, req.Label, created.ID, err)
-		return Started{}, errors.Join(err, kill(created.ID))
-	}
-	return Started{RexSession: created.ID, RexBlock: created.Block, CLISessionID: cliSessionID, Status: status, Actions: actions}, nil
+	return Created{RexSession: created.ID, RexBlock: created.Block, CLISessionID: cliSessionID}, nil
 }
 
-// waitForStart polls until the CLI is past its startup prompts.
-func (c *Control) waitForStart(ctx context.Context, server, block string) (Status, []string, error) {
+// AwaitReady waits until the CLI in block is up. It returns the state of the
+// session and one short line for every startup prompt it answered.
+//
+// AwaitReady asks Rex for the state twice a second and stops after 30 seconds
+// of waiting between those calls. The calls take time too, so on a slow
+// connection the whole wait is longer.
+//
+// While it waits, AwaitReady answers three startup prompts. They are the
+// prompt of Claude that asks to trust the folder, the same prompt of Codex
+// and the Codex prompt about hooks. On each of them it picks the choice that
+// trusts. It answers a prompt at most once. It leaves any other prompt alone
+// and returns with the state "blocked".
+//
+// If the CLI reports nothing in time, AwaitReady returns the state "starting"
+// with no error. The session keeps running and Status shows how it goes on.
+//
+// AwaitReady never kills the session. After an error the caller does that
+// with Stop.
+func (c *Control) AwaitReady(ctx context.Context, server, block string) (Status, []string, error) {
 	var actions []string
 	answered := map[string]bool{}
 	for waited := time.Duration(0); ; waited += pollInterval {
@@ -294,22 +318,37 @@ func (c *Control) choose(ctx context.Context, server, block string, p startupPro
 	return false, nil
 }
 
-// Send types text into the CLI in block and presses Enter, so the CLI gets it
-// as one message. Text with more than one line is sent as a paste. That keeps
-// a line break from sending the first lines early.
+// Send types a message into the CLI in block and presses Enter, so the CLI
+// gets it as one message. The message is tag, one space and text. With an
+// empty tag it is text alone, which a command such as /goal needs.
+//
+// Text with a line break is sent as a paste. That keeps the line break from
+// sending the first lines early. The tag stands in front of the paste,
+// because Claude stores a long paste inside a wrapper and the tag has to be
+// the first thing in the stored message. Text with an escape character is
+// refused, because that character could end the paste early.
+//
+// The whole message is typed in one write. A failed Send leaves no half
+// message in the input box.
 //
 // The provider must be the one the session was started with, because Codex
 // needs a short wait before Enter.
 //
-// Send does not look at the state of the session. Text sent to a blocked
+// Send does not look at the state of the session. A message sent to a blocked
 // session goes to the prompt the CLI waits at.
-func (c *Control) Send(ctx context.Context, server, block string, provider Provider, text string) error {
-	if text == "" {
+func (c *Control) Send(ctx context.Context, server, block string, provider Provider, tag, text string) error {
+	switch {
+	case text == "":
 		return errors.New("text is empty")
+	case strings.Contains(text, "\x1b"):
+		return errors.New("text holds an escape character")
 	}
-	// Without bracketed paste a newline can submit the text early.
-	if strings.Contains(text, "\n") {
+	// Without bracketed paste a line break submits the text early.
+	if strings.ContainsAny(text, "\r\n") {
 		text = "\x1b[200~" + text + "\x1b[201~"
+	}
+	if tag != "" {
+		text = tag + " " + text
 	}
 	if err := c.rex.Send(ctx, server, block, text); err != nil {
 		return err

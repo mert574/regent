@@ -45,8 +45,9 @@ var errUsage = errors.New("usage")
 // control is the part of session.Control the commands use. Tests put a fake
 // in its place.
 type control interface {
-	Start(ctx context.Context, req session.StartRequest) (session.Started, error)
-	Send(ctx context.Context, server, block string, p session.Provider, text string) error
+	Create(ctx context.Context, req session.StartRequest) (session.Created, error)
+	AwaitReady(ctx context.Context, server, block string) (session.Status, []string, error)
+	Send(ctx context.Context, server, block string, p session.Provider, tag, text string) error
 	Status(ctx context.Context, server, block string) (session.Status, error)
 	Stop(ctx context.Context, server, rexSession string) error
 }
@@ -188,7 +189,7 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 	}
 
 	id := registry.NewID()
-	started, err := a.ctl.Start(ctx, session.StartRequest{
+	created, err := a.ctl.Create(ctx, session.StartRequest{
 		Server:   host.Server,
 		Label:    "regent-" + id,
 		Folder:   o.folder,
@@ -200,33 +201,37 @@ func (a *app) start(ctx context.Context, o startOptions) error {
 	}
 
 	// The Rex session runs now. A signal that cancels ctx must not stop the
-	// write, or the cleanup when the write fails.
+	// write, or the cleanup when a later step fails.
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
 	defer cancel()
+	status, actions, err := a.ctl.AwaitReady(ctx, host.Server, created.RexBlock)
+	if err != nil {
+		return errors.Join(err, a.ctl.Stop(saveCtx, host.Server, created.RexSession))
+	}
 	err = a.store.Create(saveCtx, registry.Session{
 		ID:           id,
 		Host:         host.Name,
 		Folder:       o.folder,
 		Provider:     string(provider),
-		RexSession:   started.RexSession,
-		RexBlock:     started.RexBlock,
-		CLISessionID: started.CLISessionID,
-		State:        started.Status.State,
-		BlockedKind:  started.Status.BlockedKind,
+		RexSession:   created.RexSession,
+		RexBlock:     created.RexBlock,
+		CLISessionID: created.CLISessionID,
+		State:        status.State,
+		BlockedKind:  status.BlockedKind,
 		Kind:         kind,
 		ParentID:     parentID,
 		Driver:       registry.DriverHub,
 	})
 	if err != nil {
-		return errors.Join(err, a.ctl.Stop(saveCtx, host.Server, started.RexSession))
+		return errors.Join(err, a.ctl.Stop(saveCtx, host.Server, created.RexSession))
 	}
 
-	line := id + " " + stateText(started.Status.State, started.Status.BlockedKind)
-	if started.Status.BlockedID != "" {
-		line += " " + started.Status.BlockedID
+	line := id + " " + stateText(status.State, status.BlockedKind)
+	if status.BlockedID != "" {
+		line += " " + status.BlockedID
 	}
 	fmt.Fprintln(a.out, line)
-	for _, action := range started.Actions {
+	for _, action := range actions {
 		fmt.Fprintln(a.out, "  "+action)
 	}
 	return nil
@@ -317,7 +322,7 @@ func (a *app) send(ctx context.Context, id, text string) error {
 		return fmt.Errorf("session %s is %s, answer the prompt in Rex first",
 			s.ID, stateText(status.State, status.BlockedKind))
 	}
-	if err := a.ctl.Send(ctx, host.Server, s.RexBlock, session.Provider(s.Provider), text); err != nil {
+	if err := a.ctl.Send(ctx, host.Server, s.RexBlock, session.Provider(s.Provider), "", text); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "sent to", s.ID)

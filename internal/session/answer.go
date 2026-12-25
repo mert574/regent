@@ -1,0 +1,159 @@
+package session
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/mert574/regent/internal/rex"
+)
+
+// Codex writes the start time of a session a moment before regent notes its own.
+const startSlack = 5 * time.Second
+
+// LastAnswer returns the last answer of a session. It reads the transcript
+// file that the CLI keeps on its own machine, which holds the full text of
+// every answer.
+//
+// When the session has no answer yet, LastAnswer returns ErrNoAnswer. The
+// Answer then still holds the session id if the transcript was found.
+//
+// Codex gives a session its id a few seconds after the first message. With an
+// empty req.CLISessionID, LastAnswer looks for the Codex transcript that was
+// started right after req.StartedAt in req.Folder. Codex names its
+// transcripts by local time, so this needs both machines in the same time
+// zone.
+//
+// For Claude an answer is text that Claude wrote itself. The text of its
+// subagents is left out. For Codex an answer is the message that closes a
+// turn. The notes Codex writes while it works are left out.
+func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, error) {
+	dir, err := os.MkdirTemp("", "regent-")
+	if err != nil {
+		return Answer{}, err
+	}
+	defer os.RemoveAll(dir)
+
+	// A search runs only when the one before it found no transcript.
+	var searches [][]string
+	switch started := req.StartedAt.Add(-startSlack).Local(); {
+	case req.Provider == Claude:
+		searches = [][]string{{".claude/projects/*/" + req.CLISessionID + ".jsonl"}}
+	case req.CLISessionID != "":
+		searches = [][]string{{".codex/sessions/*/*/*/rollout-*-" + req.CLISessionID + ".jsonl"}}
+	default:
+		var minutes []string
+		for i := range 3 {
+			minute := started.Add(time.Duration(i) * time.Minute)
+			minutes = append(minutes, minute.Format(".codex/sessions/2006/01/02/rollout-2006-01-02T15-04-*.jsonl"))
+		}
+		searches = [][]string{minutes, {started.Format(".codex/sessions/2006/01/02/rollout-*.jsonl")}}
+	}
+
+	for _, patterns := range searches {
+		for _, pattern := range patterns {
+			if err := c.rex.Copy(ctx, req.Server, pattern, dir); err != nil && !errors.Is(err, rex.ErrNotFound) {
+				return Answer{}, err
+			}
+		}
+		paths, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+		var found *transcript
+		for _, path := range paths {
+			t, err := readTranscript(path)
+			if err != nil {
+				return Answer{}, err
+			}
+			// Codex notes the real path, so /tmp/app on a Mac reads /private/tmp/app.
+			if req.CLISessionID == "" && (t.startedAt.Before(req.StartedAt.Add(-startSlack)) || !strings.HasSuffix(t.folder, filepath.Clean(req.Folder))) {
+				continue
+			}
+			if found == nil || t.startedAt.Before(found.startedAt) {
+				found = &t
+			}
+		}
+		if found == nil {
+			continue
+		}
+		answer := Answer{Text: found.answer, CLISessionID: cmp.Or(req.CLISessionID, found.id)}
+		if answer.Text == "" {
+			return answer, ErrNoAnswer
+		}
+		return answer, nil
+	}
+	return Answer{CLISessionID: req.CLISessionID}, ErrNoAnswer
+}
+
+// transcript is what LastAnswer needs from one transcript file. Only Codex
+// writes the id, the folder and the start time into the file.
+type transcript struct {
+	id        string
+	folder    string
+	startedAt time.Time
+	answer    string // empty when the CLI has not answered yet
+}
+
+func readTranscript(path string) (transcript, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return transcript{}, err
+	}
+	defer f.Close()
+
+	var t transcript
+	// Lines can be far longer than a bufio.Scanner allows.
+	for r := bufio.NewReader(f); ; {
+		raw, readErr := r.ReadBytes('\n')
+		var line struct {
+			Type        string `json:"type"`
+			IsSidechain bool   `json:"isSidechain"` // Claude sets it on the lines of a subagent
+			Message     struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"` // Claude
+			Payload struct {
+				Type      string          `json:"type"`
+				Role      string          `json:"role"`
+				Phase     string          `json:"phase"`
+				Content   json.RawMessage `json:"content"`
+				ID        string          `json:"id"`
+				Cwd       string          `json:"cwd"`
+				Timestamp string          `json:"timestamp"`
+			} `json:"payload"` // Codex
+		}
+		// A line that does not parse is skipped. The CLI may still be writing the last one.
+		if json.Unmarshal(raw, &line) == nil {
+			var content json.RawMessage
+			switch {
+			case line.Type == "session_meta":
+				t.id, t.folder = line.Payload.ID, line.Payload.Cwd
+				t.startedAt, _ = time.Parse(time.RFC3339Nano, line.Payload.Timestamp)
+			case line.Type == "assistant" && !line.IsSidechain:
+				content = line.Message.Content
+			case line.Type == "response_item" && line.Payload.Type == "message" && line.Payload.Role == "assistant" && line.Payload.Phase != "commentary":
+				content = line.Payload.Content
+			}
+			var items []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(content, &items)
+			var texts []string
+			for _, item := range items {
+				if item.Type == "text" || item.Type == "output_text" {
+					texts = append(texts, item.Text)
+				}
+			}
+			if answer := strings.Join(texts, "\n"); answer != "" {
+				t.answer = answer
+			}
+		}
+		if readErr != nil {
+			return t, nil
+		}
+	}
+}

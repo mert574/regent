@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -29,8 +30,8 @@ var ctx = context.Background()
 type fakeControl struct {
 	mu sync.Mutex
 
-	started  session.Started
-	onStart  func()                    // runs before Start returns
+	started  fakeStarted
+	onStart  func()                    // runs before Create returns
 	statuses map[string]session.Status // by block
 	down     map[string]bool           // by server
 
@@ -40,15 +41,27 @@ type fakeControl struct {
 	stopped   []string
 }
 
-func (f *fakeControl) Start(_ context.Context, req session.StartRequest) (session.Started, error) {
+// fakeStarted is what the fake returns from Create and AwaitReady together.
+type fakeStarted struct {
+	RexSession, RexBlock, CLISessionID string
+	Status                             session.Status
+	Actions                            []string
+}
+
+func (f *fakeControl) Create(_ context.Context, req session.StartRequest) (session.Created, error) {
 	f.startReqs = append(f.startReqs, req)
 	if f.onStart != nil {
 		f.onStart()
 	}
-	return f.started, nil
+	s := f.started
+	return session.Created{RexSession: s.RexSession, RexBlock: s.RexBlock, CLISessionID: s.CLISessionID}, nil
 }
 
-func (f *fakeControl) Send(_ context.Context, server, block string, p session.Provider, text string) error {
+func (f *fakeControl) AwaitReady(context.Context, string, string) (session.Status, []string, error) {
+	return f.started.Status, f.started.Actions, nil
+}
+
+func (f *fakeControl) Send(_ context.Context, server, block string, p session.Provider, _, text string) error {
 	f.sent = append(f.sent, fmt.Sprintf("%s %s %s %s", server, block, p, text))
 	return nil
 }
@@ -191,7 +204,7 @@ func table(t *testing.T, out string) map[string][]string {
 
 func TestStart(t *testing.T) {
 	e := newEnv(t)
-	e.fake.started = session.Started{
+	e.fake.started = fakeStarted{
 		RexSession:   "session:1",
 		RexBlock:     "block:1",
 		CLISessionID: "0b8e5c0e-1111-4222-8333-444455556666",
@@ -214,7 +227,7 @@ func TestStart(t *testing.T) {
 		Provider: session.Claude,
 		Prompt:   "fix the bug",
 	}
-	if len(e.fake.startReqs) != 1 || e.fake.startReqs[0] != wantReq {
+	if !reflect.DeepEqual(e.fake.startReqs, []session.StartRequest{wantReq}) {
 		t.Errorf("start requests = %+v, want %+v", e.fake.startReqs, wantReq)
 	}
 
@@ -240,7 +253,7 @@ func TestStart(t *testing.T) {
 
 func TestStartBlocked(t *testing.T) {
 	e := newEnv(t)
-	e.fake.started = session.Started{
+	e.fake.started = fakeStarted{
 		RexSession: "session:1",
 		RexBlock:   "block:1",
 		Status:     session.Status{State: session.StateBlocked, BlockedKind: "question", BlockedID: "startup/update"},
@@ -261,7 +274,7 @@ func TestStartBlocked(t *testing.T) {
 func TestStartWithParent(t *testing.T) {
 	e := newEnv(t)
 	e.seed(row("abc123", "work", "working"))
-	e.fake.started = session.Started{RexSession: "session:2", RexBlock: "block:2", Status: session.Status{State: session.StateIdle}}
+	e.fake.started = fakeStarted{RexSession: "session:2", RexBlock: "block:2", Status: session.Status{State: session.StateIdle}}
 
 	out := e.mustRun("start", "--host", "work", "--provider", "claude", "--folder", "/src/app", "--kind", "lead", "--parent", "abc")
 
@@ -300,7 +313,7 @@ func TestStartChecks(t *testing.T) {
 // made the session, like a signal that comes in at that moment.
 func startWithSignal(t *testing.T, e *env, st *registry.Store) (stdout string, err error) {
 	t.Helper()
-	e.fake.started = session.Started{RexSession: "session:1", RexBlock: "block:1", Status: session.Status{State: session.StateWorking}}
+	e.fake.started = fakeStarted{RexSession: "session:1", RexBlock: "block:1", Status: session.Status{State: session.StateWorking}}
 	cfg, err := config.Load(e.configPath)
 	if err != nil {
 		t.Fatal(err)

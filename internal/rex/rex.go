@@ -15,19 +15,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
 
-// ErrNotFound is returned when the session or block that a call names does not
-// exist, for example after the session was killed. Check for it with errors.Is.
-var ErrNotFound = errors.New("rex: session or block not found")
+// ErrNotFound is returned when the session, block or file that a call names
+// does not exist, for example after the session was killed. Check for it with
+// errors.Is.
+var ErrNotFound = errors.New("rex: not found")
 
 // rex 1.0.1 prints `Error: block target "block:..." not found` or
-// `Error: session target "..." not found` and exits with 3.
-var notFoundRE = regexp.MustCompile(`(block|session) target ".*" not found`)
+// `Error: session target "..." not found` and exits with 3. For a copy it
+// prints `Error: not found: PATH matches nothing` and exits with 1.
+var notFoundRE = regexp.MustCompile(`(block|session) target ".*" not found|not found: .* matches nothing`)
 
 // Client runs rex commands. Create one with New.
 type Client struct {
@@ -70,9 +74,16 @@ type Record struct {
 }
 
 // NewSession makes a session named label and runs command in it, with dir as
-// the working directory. The arguments of command reach the program unchanged.
-func (c *Client) NewSession(ctx context.Context, server, label, dir string, command []string) (Session, error) {
-	out, err := c.run(ctx, server, append([]string{"new", label, "-c", dir, "--json", "--"}, command...)...)
+// the working directory and env added to its environment. The arguments of
+// command reach the program unchanged.
+//
+// Rex saves env with the session. Its help says not to pass secrets this way.
+func (c *Client) NewSession(ctx context.Context, server, label, dir string, env map[string]string, command []string) (Session, error) {
+	args := []string{"new", label, "-c", dir, "--json"}
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		args = append(args, "--env", name+"="+env[name])
+	}
+	out, err := c.run(ctx, server, append(append(args, "--"), command...)...)
 	if err != nil {
 		return Session{}, err
 	}
@@ -126,6 +137,14 @@ func (c *Client) ProgramStatus(ctx context.Context, server, block string) ([]Rec
 		return nil, fmt.Errorf("rex program_status: reading output: %w", err)
 	}
 	return status.Records, nil
+}
+
+// Copy copies the files on the server that match pattern into the local folder
+// dir. The pattern is a path relative to the home folder on the server and can
+// use *, ? and [...]. A pattern that matches no file is ErrNotFound.
+func (c *Client) Copy(ctx context.Context, server, pattern, dir string) error {
+	_, err := c.run(ctx, server, "cp", ":"+pattern, dir+"/")
+	return err
 }
 
 // Kill ends session and every program that runs in it.
