@@ -1,18 +1,33 @@
 # regent
 
-regent starts AI coding sessions (Claude Code and Codex) on other machines and keeps track of them. It talks to each machine through Rex, a terminal multiplexer, and saves one record per session in a SQLite file. Right now it is a small command line tool. The plan for the rest is in [docs/plan.md](docs/plan.md).
+regent starts AI coding sessions (Claude Code and Codex) on other machines and keeps track of them. It talks to each machine through Rex, a terminal multiplexer, and saves one record per session in a SQLite file. A session can use regent too. It can start other sessions, read their answers and send them messages. The plan for the rest is in [docs/plan.md](docs/plan.md).
+
+## How sessions talk
+
+A session has one of three kinds. `main` is the chat that talks to you. A `lead` owns one task. A `worker` does a part of a task for its lead.
+
+**Who is calling.** Every session regent starts gets a random secret in the `REGENT_SENDER` variable of its environment. A `regent` call with that variable set comes from that session. A call without it comes from you at a shell and counts as main. A value that no session has is an error.
+
+This stops mistakes. It does not stop a session that tries, because every call with no `REGENT_SENDER` is main and a session can unset the variable.
+
+**Tags.** regent puts a tag at the very start of every text it types into a session. The tag is `[main]`, `[lead ID]` or `[worker ID]` and says who sent the text. No flag can change it. A message with no tag was typed by a person in the session itself.
+
+A fourth tag, `[user]`, is for a text you send through a channel like a chat app while you are away. The `regent` command can not produce it, with or without a secret. Only code inside the program can.
+
+**Role text.** A new lead or worker gets a short text in front of its brief. It says who the session is, who it reports to and how to read the tags. It tells the session to end a report with a line that starts with `DONE:` and to ask with a line that starts with `QUESTION:`. A lead also learns how to start and read workers. The texts are in [cmd/regent/roles](cmd/regent/roles). With `handbook` set in the config, a line in front of the role text tells the session to read that folder first. A session of kind main gets no role text and no such line.
+
+**Parents and caps.** The session that runs `start` becomes the parent of the new session. Main can start any kind. A lead or a worker can start only a worker. A host takes at most `max_sessions` live sessions and a session has at most `max_children` live children. Live means every state but `stopped` and `gone`. regent counts before it starts the session, so starts that come in at the same moment can pass a cap together.
 
 ## Rules for every session
 
 regent starts every session the same way. It sets no permission mode. That comes from the config of each machine.
 
 - Claude gets `--disallowedTools AskUserQuestion` and a new session id.
-- Codex gets a launch entry that trusts the folder it starts in.
+- Codex gets a launch entry that trusts the folder it starts in, and `-c check_for_update_on_startup=false` so the update offer does not show.
 - On a folder trust prompt regent picks the trust choice. That is "Yes, I trust this folder" in Claude and "Trust and continue" in Codex.
 - On the Codex hooks review regent picks "Trust all and continue".
 - Each of these prompts is answered once.
-- Any other prompt gets no answer, like the Codex update offer or a permission request. The session shows as `blocked`.
-- A one-word prompt is refused, because the CLI can read it as a subcommand.
+- Any other prompt gets no answer, like a permission request. The session shows as `blocked`.
 - `send` is refused while a session is blocked.
 
 ## Setting up a machine
@@ -73,19 +88,27 @@ For the machine you are on, `go build ./cmd/regent` is enough. The host that run
 Copy [config.example.toml](config.example.toml) to `~/.config/regent/config.toml` and put in your own hosts.
 
 ```toml
-db  = "~/.local/share/regent/regent.db"   # optional, this is the default
-rex = "rex"                               # optional, path of the rex binary
+db           = "~/.local/share/regent/regent.db"   # optional, this is the default
+rex          = "rex"                               # optional, path of the rex binary
+prompts      = "~/.config/regent/prompts"          # optional, folder of the named prompts
+max_children = 6                                   # optional, live sessions one session may start
+# handbook   = "~/handbook"                        # optional, folder of rules a new lead or worker reads first
 
 [hosts.work]
-server    = "https://work-mac.example.ts.net"
-providers = ["claude"]
+server       = "https://work-mac.example.ts.net"
+providers    = ["claude"]
+note         = "work repos"
+max_sessions = 4
 
 [hosts.personal]
 server    = "https://personal-mac.example.ts.net"
 providers = ["codex"]
+note      = "personal projects"
 ```
 
-`server` is the value regent passes to `rex -S`. Leave it out for the local Rex server. `providers` lists the CLIs that host may run.
+`server` is the value regent passes to `rex -S`. Leave it out for the local Rex server. `providers` lists the CLIs that host may run. `note` says what the host is for, so a lead can pick the right one. `max_sessions` is 4 when it is left out.
+
+`handbook` is a folder with your own rules for the sessions. It has no default. When it is set, the first message of a new lead or worker starts with a line that tells it to read that folder before anything else. The session reads the folder on its own machine, so regent passes the value on as written and a `~` is the home folder there. Keep the folder at the same path on every machine.
 
 regent reads the file from `--config`, then `$REGENT_CONFIG`, then `$XDG_CONFIG_HOME/regent/config.toml`, then `~/.config/regent/config.toml`.
 
@@ -95,17 +118,31 @@ Flags go before the other arguments. An id can be shortened to a prefix that onl
 
 ### start
 
-Starts a session in a folder on a host and prints its id and state. Everything after the flags is the prompt. With no prompt the CLI starts idle. A prompt of one word is refused.
+Starts a session in a folder on a host and prints its id and state. Everything after the flags is the brief. The first message of the session is the tag of the caller, the role text and the brief.
 
 ```bash
-regent start --host work --provider claude --folder /home/me/src/app fix the failing test in the parser
+regent start --host work --provider claude --folder /home/me/src/app --kind lead fix the failing test in the parser
 ```
 
 ```
 3fa91c working
 ```
 
-`--kind` is `main`, `lead` or `worker` (the default). `--parent ID` records which session started this one. When regent answers a startup prompt, like the trust-folder question, it prints one line for it. A session that stops at a prompt regent does not answer is printed as `blocked`, with the kind and the id of the prompt.
+`--kind` is `main`, `lead` or `worker` (the default). When regent answers a startup prompt, like the folder trust prompt, it prints one line for it. A session that stops at a prompt regent does not answer is printed as `blocked`, with the kind and the id of the prompt.
+
+`--goal` gives the session a condition it checks before it stops. Both CLIs have a `/goal` command for that.
+
+```bash
+regent start --host personal --provider codex --folder /home/me/src/app --goal "all tests pass" fix the failing test in the parser
+```
+
+Once the CLI is up, regent sends `/goal all tests pass, or you have asked a question and wait for the answer`. The second half lets a session stop to ask a question. The goal must be one line.
+
+The two CLIs take the command at different times. Claude takes `/goal` in the middle of a turn, so it gets the first message as its launch prompt and the goal after that. Codex takes it only while idle, so it starts with no prompt and gets the goal first, then the first message.
+
+When the CLI still waits at a prompt after the startup wait, regent sends nothing. A Claude session has its first message already, so it keeps running and regent prints a line that says the goal was not set. A Codex session has nothing yet. regent stops it and the start fails with the state in the error.
+
+The Rex session of a new session has the label `regent-ID`. The role text asks a lead or worker to keep that label, because it is how you find the session in Rex. A session can still rename itself. regent finds a session by its Rex id, so nothing breaks when that happens.
 
 ### ls
 
@@ -123,12 +160,46 @@ b07e2d  personal  codex     worker  blocked:permission?  hub     3fa91c  /home/m
 
 A `?` after the state means the host did not answer, so the state is the last one regent saw. `gone` means the session no longer exists in Rex.
 
+### hosts
+
+Prints every host with its providers, its live sessions out of its cap and its note.
+
+```bash
+regent hosts
+```
+
+```
+HOST      PROVIDERS  SESSIONS  NOTE
+personal  codex      1/4       personal projects
+work      claude     1/4       work repos
+```
+
+The count comes from the states regent saved last. `regent ls` brings them up to date.
+
+### read
+
+Prints the last answer of a session. It comes from the transcript file the CLI itself writes on its machine, so it is the whole answer and has no screen layout in it. When the session has not answered yet, `read` says so and exits with 1.
+
+```bash
+regent read b07e2d
+```
+
+A Codex session has no id that regent knows at the start. The first read finds its transcript by the folder and the start time, then saves the id. For that the hub and the host need the same time zone. Two Codex sessions in the same folder can be mixed up on that first read. The first read also copies that day's Codex transcripts from the host to a temp folder on the hub and deletes them after.
+
 ### send
 
-Types text into a session and presses Enter. It asks Rex for the state first. A blocked session gets no text, because the Enter would answer the prompt it waits at. Answer that prompt in Rex, then send again.
+Types the tag of the caller and a text into a session and presses Enter. It asks Rex for the state first. A blocked session gets no text, because the Enter would answer the prompt it waits at. Answer that prompt in Rex, then send again.
 
 ```bash
 regent send 3fa91c now run the whole test suite
+```
+
+`--prompt NAME` sends a named prompt in place of a text. That is the file `NAME.md` in the prompts folder, sent word for word after the tag. It keeps the texts you send often in one place. [examples/prompts/review.md](examples/prompts/review.md) is an example.
+
+```bash
+mkdir -p ~/.config/regent/prompts
+cp examples/prompts/review.md ~/.config/regent/prompts/
+regent send --prompt review 3fa91c
 ```
 
 ### stop
@@ -138,3 +209,15 @@ Kills the Rex session and sets the record to `stopped`. It takes one or more ids
 ```bash
 regent stop 3fa91c b07
 ```
+
+## regent on the other machines
+
+The registry is on one machine, the hub. A session on another machine still needs the `regent` command, for example a lead that starts a worker. [scripts/regent-remote](scripts/regent-remote) is a thin `regent` for those machines. It runs the real regent on the hub over ssh and passes the arguments and `REGENT_SENDER` along.
+
+```bash
+install -m 755 scripts/regent-remote ~/.local/bin/regent
+```
+
+The machine needs bash for the script and ssh access to the hub with no password prompt. The script quotes the arguments the way bash does, so the login shell of the ssh user on the hub has to read bash quoting. The ssh host is `hub`. Set `REGENT_HUB` to use another name.
+
+The script refuses to run without `REGENT_SENDER`, so a session that lost its environment gets an error. The regent on the hub has no such check. A call there with no `REGENT_SENDER` is main.
