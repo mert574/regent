@@ -1,5 +1,6 @@
 // Package registry stores one record per session and one record per scheduled
-// job in a SQLite file.
+// job in a SQLite file. It also stores which session a message that went out
+// through a channel is about.
 //
 // The file is opened in WAL mode with a busy timeout, so other programs can
 // read it while regent writes to it. Times are saved as UTC text with
@@ -171,6 +172,9 @@ func Open(path string) (*Store, error) {
 	}
 	if err == nil {
 		_, err = db.Exec(jobsSchema)
+	}
+	if err == nil {
+		_, err = db.Exec(messagesSchema)
 	}
 	if err != nil {
 		db.Close()
