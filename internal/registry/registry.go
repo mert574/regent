@@ -65,8 +65,8 @@ type Session struct {
 	RexSession string
 	// RexBlock is the id of the terminal block the CLI runs in.
 	RexBlock string
-	// CLISessionID is the session id of the CLI itself. It is empty for
-	// Codex.
+	// CLISessionID is the session id of the CLI itself. For Codex it is empty
+	// until SetCLISessionID saves it.
 	CLISessionID string
 	// State is "starting", "idle", "working", "done", "blocked", "error",
 	// "gone" or "stopped".
@@ -81,6 +81,10 @@ type Session struct {
 	ParentID string
 	// Driver says who types into the session.
 	Driver Driver
+	// Token is the secret of the session. The session gets it in its
+	// environment, and a regent call that carries it comes from that session.
+	// It is empty in a record made before tokens existed.
+	Token string
 	// CreatedAt is the time Create saved the record.
 	CreatedAt time.Time
 	// UpdatedAt is the time State or BlockedKind last changed.
@@ -109,11 +113,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 	parent_id      TEXT REFERENCES sessions(id),
 	driver         TEXT NOT NULL,
 	created_at     TEXT NOT NULL,
-	updated_at     TEXT NOT NULL
+	updated_at     TEXT NOT NULL,
+	token          TEXT NOT NULL DEFAULT ''
 )`
 
+// addToken brings a file from before tokens existed up to the schema.
+const addToken = `ALTER TABLE sessions ADD COLUMN token TEXT NOT NULL DEFAULT ''`
+
 const columns = `id, host, folder, provider, rex_session, rex_block, cli_session_id,
-	state, blocked_kind, kind, parent_id, driver, created_at, updated_at`
+	state, blocked_kind, kind, parent_id, driver, created_at, updated_at, token`
 
 // timeLayout is UTC with a fixed width, so the saved text sorts by time.
 const timeLayout = "2006-01-02T15:04:05.000Z"
@@ -121,6 +129,13 @@ const timeLayout = "2006-01-02T15:04:05.000Z"
 // NewID returns a new random session id, 6 lowercase hex characters.
 func NewID() string {
 	b := make([]byte, 3)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// NewToken returns a new random session token, 32 lowercase hex characters.
+func NewToken() string {
+	b := make([]byte, 16)
 	rand.Read(b)
 	return hex.EncodeToString(b)
 }
@@ -133,7 +148,8 @@ type Store struct {
 }
 
 // Open opens the registry file at path. It creates the folder, the file and
-// the table when they are missing, so it also works on a file that exists.
+// the table when they are missing, so it also works on a file that exists. A
+// file made by an older regent gets the columns it does not have yet.
 func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
@@ -143,7 +159,15 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema); err != nil {
+	_, err = db.Exec(schema)
+	var hasToken bool
+	if err == nil {
+		err = db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'token')`).Scan(&hasToken)
+	}
+	if err == nil && !hasToken {
+		_, err = db.Exec(addToken)
+	}
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open registry %s: %w", path, err)
 	}
@@ -161,9 +185,9 @@ func (s *Store) Close() error {
 func (s *Store) Create(ctx context.Context, sess Session) error {
 	now := s.now().UTC().Format(timeLayout)
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?)`,
+		`INSERT INTO sessions (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`,
 		sess.ID, sess.Host, sess.Folder, sess.Provider, sess.RexSession, sess.RexBlock, sess.CLISessionID,
-		sess.State, sess.BlockedKind, string(sess.Kind), sess.ParentID, string(sess.Driver), now, now)
+		sess.State, sess.BlockedKind, string(sess.Kind), sess.ParentID, string(sess.Driver), now, now, sess.Token)
 	if err != nil {
 		return fmt.Errorf("create session %s: %w", sess.ID, err)
 	}
@@ -190,6 +214,22 @@ func (s *Store) Get(ctx context.Context, idOrPrefix string) (Session, error) {
 	return Session{}, fmt.Errorf("%w: %s", ErrAmbiguous, idOrPrefix)
 }
 
+// ByToken returns the session that has token. It returns ErrNotFound when no
+// session has it. An empty token matches no session.
+func (s *Store) ByToken(ctx context.Context, token string) (Session, error) {
+	if token == "" {
+		return Session{}, ErrNotFound
+	}
+	found, err := s.query(ctx, `WHERE token = ?`, token)
+	if err != nil {
+		return Session{}, err
+	}
+	if len(found) == 0 {
+		return Session{}, ErrNotFound
+	}
+	return found[0], nil
+}
+
 // List returns the sessions, oldest first. When all is false it leaves out
 // the sessions that are stopped or gone.
 func (s *Store) List(ctx context.Context, all bool) ([]Session, error) {
@@ -211,6 +251,13 @@ func (s *Store) SetState(ctx context.Context, id, state, blockedKind string) err
 	return err
 }
 
+// SetCLISessionID saves the session id of the CLI for the session with the
+// given id. UpdatedAt does not move.
+func (s *Store) SetCLISessionID(ctx context.Context, id, cliSessionID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET cli_session_id = ? WHERE id = ?`, cliSessionID, id)
+	return err
+}
+
 // query runs a SELECT over all columns. tail is the SQL after the table name.
 func (s *Store) query(ctx context.Context, tail string, args ...any) ([]Session, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM sessions `+tail, args...)
@@ -225,7 +272,7 @@ func (s *Store) query(ctx context.Context, tail string, args ...any) ([]Session,
 		var parent sql.NullString
 		var created, updated string
 		err := rows.Scan(&sess.ID, &sess.Host, &sess.Folder, &sess.Provider, &sess.RexSession, &sess.RexBlock,
-			&sess.CLISessionID, &sess.State, &sess.BlockedKind, &sess.Kind, &parent, &sess.Driver, &created, &updated)
+			&sess.CLISessionID, &sess.State, &sess.BlockedKind, &sess.Kind, &parent, &sess.Driver, &created, &updated, &sess.Token)
 		if err != nil {
 			return nil, err
 		}

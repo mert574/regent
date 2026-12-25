@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"slices"
@@ -90,6 +91,89 @@ func TestCreateAndGet(t *testing.T) {
 
 	if err := st.Create(ctx, sample("abc123")); err == nil {
 		t.Error("the same id twice gave no error")
+	}
+}
+
+func TestByToken(t *testing.T) {
+	st := openTemp(t)
+	mustCreate(t, st, sample("aaaaaa"))
+	withToken := sample("bbbbbb")
+	withToken.Token = NewToken()
+	mustCreate(t, st, withToken)
+
+	if got, err := st.ByToken(ctx, withToken.Token); err != nil || got.ID != "bbbbbb" {
+		t.Errorf("ByToken = %q, %v, want bbbbbb", got.ID, err)
+	}
+	// The session aaaaaa has an empty token, and an empty token must not find it.
+	for _, token := range []string{"", "0123456789abcdef0123456789abcdef"} {
+		if _, err := st.ByToken(ctx, token); !errors.Is(err, ErrNotFound) {
+			t.Errorf("ByToken(%q) err = %v, want ErrNotFound", token, err)
+		}
+	}
+}
+
+func TestSetCLISessionID(t *testing.T) {
+	st := openTemp(t)
+	tick(st)
+	mustCreate(t, st, sample("abc123"))
+	before, _ := st.Get(ctx, "abc123")
+
+	if err := st.SetCLISessionID(ctx, "abc123", "0b8e5c0e-1111-4222-8333-444455556666"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.Get(ctx, "abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CLISessionID != "0b8e5c0e-1111-4222-8333-444455556666" || !got.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Errorf("CLISessionID = %q, UpdatedAt %v to %v", got.CLISessionID, before.UpdatedAt, got.UpdatedAt)
+	}
+}
+
+// A file from before tokens existed has no token column.
+func TestOpenAFileWithoutTokens(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "regent.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE sessions (
+			id TEXT PRIMARY KEY, host TEXT NOT NULL, folder TEXT NOT NULL, provider TEXT NOT NULL,
+			rex_session TEXT NOT NULL, rex_block TEXT NOT NULL, cli_session_id TEXT NOT NULL,
+			state TEXT NOT NULL, blocked_kind TEXT NOT NULL, kind TEXT NOT NULL,
+			parent_id TEXT REFERENCES sessions(id), driver TEXT NOT NULL,
+			created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+		);
+		INSERT INTO sessions VALUES ('abc123', 'work', '/src/app', 'claude', 'session:1', 'block:1', '',
+			'working', '', 'worker', NULL, 'hub', '2026-12-25T10:00:01.000Z', '2026-12-25T10:00:01.000Z')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	for range 2 {
+		st, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := st.Get(ctx, "abc123"); err != nil || got.State != "working" || got.Token != "" {
+			t.Errorf("old row = %+v, %v", got, err)
+		}
+		st.Close()
+	}
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	child := sample("def456")
+	child.ParentID = "abc123"
+	child.Token = NewToken()
+	mustCreate(t, st, child)
+	if got, err := st.ByToken(ctx, child.Token); err != nil || got.ID != "def456" {
+		t.Errorf("ByToken = %q, %v, want def456", got.ID, err)
 	}
 }
 
