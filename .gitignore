@@ -1,0 +1,4 @@
+/regent
+/config.toml
+*.db*
+.claude/memories.local
