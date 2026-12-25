@@ -240,6 +240,8 @@ report   30 8 * * 1  -     codex     /home/me/src/app  report  2026-12-28 08:30 
 
 A job waits when its time came and no host can take it. A host can not take it when its Rex server does not answer or when it has `max_sessions` live sessions. regent asks Rex for the state of the live sessions first, so a session that ended does not count. The job runs once when a host is back, however many of its times passed while it waited. A start that fails on a host that answered ends that run. The error shows under `RESULT` and the job runs again at its next time.
 
+A job session stays live after its work is done. A live session takes a place on its host. So before a job runs, regent stops the session of its last run when that session is `done` or `idle` and prints a line for it. A last session that still works or waits at a prompt stays. The new run starts next to it.
+
 `regent job run nightly` runs a job now. It prints the session it started or the reason the job waits. It also starts every other job that waits at that moment, prints their lines and returns their errors. `regent job rm nightly` removes a job.
 
 #### The timer

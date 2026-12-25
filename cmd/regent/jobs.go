@@ -17,6 +17,7 @@ import (
 
 	"github.com/mert574/regent/internal/config"
 	"github.com/mert574/regent/internal/registry"
+	"github.com/mert574/regent/internal/session"
 )
 
 // jobTime is how the job commands print a next run, in local time.
@@ -153,6 +154,12 @@ func (a *app) jobTick(ctx context.Context) error {
 // It first asks Rex for the state of every live session, like ls does. A
 // session that ended since then does not count for its host.
 //
+// Then it stops the session of the last run of each waiting job, like stop
+// does, when that session is done or idle. A job session stays live after
+// its work, so without this the runs of one job would fill a host. A last
+// session in any other state stays. A stop that fails is not an error of the
+// call.
+//
 // A job with a host runs on that host. Any other job can run on every host
 // that allows its provider. A host that has all the live sessions it may have
 // and a host whose Rex server does not answer are left out. A host is asked
@@ -185,6 +192,19 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 	}
 	if _, err := a.refresh(ctx, live); err != nil {
 		return nil, err
+	}
+	// A job session stays live after its work is done. The next run stops
+	// it, so the runs of one job do not fill a host.
+	for _, job := range jobs {
+		i := slices.IndexFunc(live, func(s registry.Session) bool { return s.ID == job.LastSession })
+		if i < 0 || live[i].State != session.StateDone && live[i].State != session.StateIdle {
+			continue
+		}
+		// A stop fails when the host does not answer. The job then waits
+		// for that host below.
+		if a.stopOne(ctx, job.LastSession) == nil {
+			live[i].State = stateStopped
+		}
 	}
 	count := map[string]int{}
 	for _, s := range live {

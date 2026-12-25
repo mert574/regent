@@ -380,9 +380,10 @@ func TestJobRun(t *testing.T) {
 	}
 }
 
-func TestWaitingJobsPickTheHost(t *testing.T) {
-	e := newEnv(t)
-	e.writePrompt("review", "Review the open changes.")
+// addHosts adds two hosts for Codex to the config. The host spare takes 4
+// sessions and the host tiny takes 1.
+func (e *env) addHosts() {
+	e.t.Helper()
 	hosts := `
 [hosts.spare]
 server       = "` + spareServer + `"
@@ -395,18 +396,62 @@ max_sessions = 1
 `
 	f, err := os.OpenFile(e.configPath, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
+	defer f.Close()
 	if _, err := f.WriteString(hosts); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// busy returns a Codex session on host that works.
+func busy(id, host string) registry.Session {
+	s := row(id, host, "working")
+	s.Provider = "codex"
+	return s
+}
+
+// A job session stays live after its work. The next run of the job stops it,
+// so a host with room for one session can run the job again.
+func TestJobRunStopsItsLastSession(t *testing.T) {
+	e := newEnv(t)
+	e.writePrompt("review", "Review the open changes.")
+	e.addHosts()
+	e.seed(busy("aaaaaa", "tiny"))
+	e.addJob("nightly", "tiny", "codex", false)
+	if err := e.store().SetJobResult(ctx, "nightly", "aaaaaa", "aaaaaa"); err != nil {
 		t.Fatal(err)
 	}
-	f.Close()
+	e.fake.ready = working
+	e.fake.statuses = map[string]session.Status{"block:aaaaaa": {State: session.StateDone}, "block:1": working}
 
-	busy := func(id, host string) registry.Session {
-		s := row(id, host, "working")
-		s.Provider = "codex"
-		return s
+	out := e.mustRun("job", "run", "nightly")
+
+	m := regexp.MustCompile(`^aaaaaa stopped\nnightly started ([0-9a-f]{6})\n$`).FindStringSubmatch(out)
+	if m == nil {
+		t.Fatalf("output = %q", out)
 	}
+	if want := []string{tinyServer + " session:aaaaaa"}; !slices.Equal(e.fake.stopped, want) || e.get("aaaaaa").State != "stopped" {
+		t.Errorf("stopped = %v with aaaaaa %q, want %v and stopped", e.fake.stopped, e.get("aaaaaa").State, want)
+	}
+	if got := e.job("nightly"); got.LastSession != m[1] {
+		t.Errorf("last session = %q, want %q", got.LastSession, m[1])
+	}
+
+	// The new session still works, so the next run leaves it alone. The
+	// host has no room for a second session and the job waits.
+	if out := e.mustRun("job", "run", "nightly"); out != "nightly waits: host \"tiny\" is full\n" {
+		t.Errorf("run next to a working session printed %q", out)
+	}
+	if len(e.fake.stopped) != 1 || e.get(m[1]).State != "working" {
+		t.Errorf("stopped = %v with %s %q, want the working session left alone", e.fake.stopped, m[1], e.get(m[1]).State)
+	}
+}
+
+func TestWaitingJobsPickTheHost(t *testing.T) {
+	e := newEnv(t)
+	e.writePrompt("review", "Review the open changes.")
+	e.addHosts()
 	e.seed(busy("aaaaaa", "personal"), busy("bbbbbb", "personal"), busy("cccccc", "spare"), busy("dddddd", "tiny"))
 	e.fake.ready = session.Status{State: session.StateIdle}
 	e.fake.statuses = map[string]session.Status{
