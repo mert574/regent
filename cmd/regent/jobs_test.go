@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -10,11 +14,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mert574/regent/internal/config"
 	"github.com/mert574/regent/internal/registry"
 	"github.com/mert574/regent/internal/session"
 )
 
-const spareServer = "https://spare-mac.example.ts.net"
+const (
+	spareServer = "https://spare-mac.example.ts.net"
+	tinyServer  = "https://tiny.example.ts.net"
+)
+
+var working = session.Status{State: session.StateWorking}
 
 func (e *env) writePrompt(name, text string) {
 	e.t.Helper()
@@ -27,7 +37,7 @@ func (e *env) writePrompt(name, text string) {
 }
 
 // addJob saves a job with the prompt "review". With due the time of its next
-// run has come, and without it the next run is tomorrow.
+// run has come. Without it the next run is tomorrow.
 func (e *env) addJob(name, host, provider string, due bool) {
 	e.t.Helper()
 	next := time.Now().Add(24 * time.Hour)
@@ -122,6 +132,66 @@ func TestJobAdd(t *testing.T) {
 	}
 	if jobs, _ := e.store().Jobs(ctx, false); len(jobs) != 2 {
 		t.Errorf("%d jobs saved, want 2", len(jobs))
+	}
+
+	// The cron package also takes a word in place of the five fields.
+	e.mustRun(add("--cron", "@daily", "--provider", "codex", "--folder", "/src/app", "--prompt", "review", "daily")...)
+	if next := e.job("daily").NextRun.Local(); next.Hour() != 0 || next.Minute() != 0 {
+		t.Errorf("next run of @daily = %v, want midnight", next)
+	}
+}
+
+// A job with no host needs at least one host that allows its provider.
+func TestJobAddWithNoHostForTheProvider(t *testing.T) {
+	e := newEnv(t)
+	e.writePrompt("review", "Review the open changes.")
+	body := fmt.Sprintf("db = %q\nprompts = %q\n\n[hosts.work]\nproviders = [\"claude\"]\n", e.dbPath, e.prompts)
+	if err := os.WriteFile(e.configPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, stderr, code := e.regent("job", "add", "--cron", "0 3 * * *", "--provider", "codex", "--folder", "/src/app", "--prompt", "review", "sync")
+
+	if code != 1 || !strings.Contains(stderr, "no host allows codex") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+	if jobs, _ := e.store().Jobs(ctx, false); len(jobs) != 0 {
+		t.Errorf("jobs saved: %+v", jobs)
+	}
+}
+
+// Only main adds, removes and runs jobs. A job session is a lead with no
+// parent. A lead or a worker can start only a worker.
+func TestJobCommandsAreForMain(t *testing.T) {
+	e := newEnv(t)
+	e.writePrompt("review", "Review the open changes.")
+	e.addJob("sync", "personal", "codex", true)
+	lead, worker := row("aaaaaa", "work", "working"), row("bbbbbb", "work", "working")
+	lead.Kind, lead.Token = registry.KindLead, "the-token-of-the-lead"
+	worker.Token = "the-token-of-the-worker"
+	e.seed(lead, worker)
+
+	for _, caller := range []registry.Session{lead, worker} {
+		e.sender = caller.Token
+		for _, args := range [][]string{
+			{"job", "add", "--cron", "0 3 * * *", "--provider", "codex", "--folder", "/src/app", "--prompt", "review", "more"},
+			{"job", "rm", "sync"},
+			{"job", "run", "sync"},
+			{"job", "tick"},
+		} {
+			_, stderr, code := e.regent(args...)
+			if want := fmt.Sprintf("a %s can run only job ls", caller.Kind); code != 1 || !strings.Contains(stderr, want) {
+				t.Errorf("%s runs %v: exit %d, stderr %q, want exit 1 with %q", caller.Kind, args, code, stderr, want)
+			}
+		}
+		if out := e.mustRun("job", "ls"); !strings.Contains(out, "sync") {
+			t.Errorf("%s runs job ls: output %q", caller.Kind, out)
+		}
+	}
+
+	jobs, _ := e.store().Jobs(ctx, false)
+	if len(jobs) != 1 || !jobs[0].WaitingSince.IsZero() || len(e.fake.createReqs) != 0 {
+		t.Errorf("jobs = %+v with %d sessions started, want the one job unchanged and 0", jobs, len(e.fake.createReqs))
 	}
 }
 
@@ -283,17 +353,18 @@ func TestJobTickWaitsForTheHost(t *testing.T) {
 	}
 }
 
-// A job session is a lead that main started, also when a lead runs the command.
+// A job session has no parent, also when a session of kind main runs the job.
 func TestJobRun(t *testing.T) {
 	e := newEnv(t)
 	e.writePrompt("review", "Review the open changes.")
-	lead := row("aaaaaa", "work", "working")
-	lead.Kind = registry.KindLead
-	lead.Token = "the-token-of-the-lead"
-	e.seed(lead)
-	e.sender = lead.Token
+	main := row("aaaaaa", "work", "working")
+	main.Kind = registry.KindMain
+	main.Token = "the-token-of-main"
+	e.seed(main)
+	e.sender = main.Token
 	e.addJob("sync", "personal", "codex", false)
 	e.fake.ready = session.Status{State: session.StateIdle}
+	e.fake.statuses = map[string]session.Status{"block:aaaaaa": working, "block:1": {State: session.StateIdle}}
 	before := e.job("sync")
 
 	out := e.mustRun("job", "run", "sync")
@@ -314,7 +385,7 @@ func TestJobRun(t *testing.T) {
 
 	e.fake.down = map[string]bool{personalServer: true}
 	out = e.mustRun("job", "run", "sync")
-	if want := "sync waits: host \"personal\" does not answer\n"; out != want {
+	if want := "sync waits: host \"personal\" does not answer: connection refused\n"; out != want {
 		t.Errorf("run with the host down printed %q, want %q", out, want)
 	}
 	if got := e.job("sync"); got.WaitingSince.IsZero() || got.LastResult != m[1] || len(e.fake.createReqs) != 1 {
@@ -345,7 +416,7 @@ server       = "` + spareServer + `"
 providers    = ["codex", "claude"]
 
 [hosts.tiny]
-server       = "https://tiny.example.ts.net"
+server       = "` + tinyServer + `"
 providers    = ["codex"]
 max_sessions = 1
 `
@@ -365,6 +436,9 @@ max_sessions = 1
 	}
 	e.seed(busy("aaaaaa", "personal"), busy("bbbbbb", "personal"), busy("cccccc", "spare"), busy("dddddd", "tiny"))
 	e.fake.ready = session.Status{State: session.StateIdle}
+	e.fake.statuses = map[string]session.Status{
+		"block:aaaaaa": working, "block:bbbbbb": working, "block:cccccc": working, "block:dddddd": working, "block:1": working,
+	}
 	at := time.Now().Add(-time.Hour)
 	// The job "second" waits longest, so it gets its host first.
 	e.addJob("first", "", "codex", false)
@@ -384,7 +458,7 @@ max_sessions = 1
 	if len(e.fake.createReqs) != 2 || e.fake.createReqs[0].Server != spareServer || e.fake.createReqs[1].Server != personalServer {
 		t.Errorf("started on %+v, want spare and then personal", e.fake.createReqs)
 	}
-	// A host is asked once, and a full host is not asked.
+	// A host is asked once. A full host is not asked.
 	if want := []string{personalServer, spareServer}; !slices.Equal(e.fake.pinged, want) {
 		t.Errorf("pinged = %v, want %v", e.fake.pinged, want)
 	}
@@ -394,6 +468,95 @@ max_sessions = 1
 
 	if out := e.mustRun("job", "run", "third"); out != "third waits: host \"tiny\" is full\n" {
 		t.Errorf("run on the full host printed %q", out)
+	}
+
+	// The session on tiny ended in Rex and nobody ran ls since. The tick asks
+	// Rex itself, so the place is free.
+	e.fake.statuses["block:dddddd"] = session.Status{State: session.StateGone}
+	if out := e.mustRun("job", "tick"); !strings.HasPrefix(out, "third started ") {
+		t.Errorf("tick after the session on tiny ended printed %q", out)
+	}
+	if got := e.fake.createReqs[len(e.fake.createReqs)-1].Server; got != tinyServer || e.get("dddddd").State != session.StateGone {
+		t.Errorf("started on %q with dddddd %q, want tiny and gone", got, e.get("dddddd").State)
+	}
+}
+
+// start counts the sessions again. Another regent process can take the last
+// place on the host between the count of the job code and that one.
+func TestJobWaitsAgainWhenTheHostFillsUp(t *testing.T) {
+	e := newEnv(t)
+	e.writePrompt("review", "Review the open changes.")
+	e.seed(row("aaaaaa", "work", "working"), row("bbbbbb", "work", "working"))
+	e.fake.statuses = map[string]session.Status{"block:aaaaaa": working, "block:bbbbbb": working, "block:cccccc": working}
+	e.addJob("nightly", "work", "claude", false)
+	e.wait("nightly", time.Now().Add(-time.Hour))
+	before := e.job("nightly")
+	st := e.store()
+	e.fake.onPing = func() {
+		if err := st.Create(ctx, row("cccccc", "work", "working")); err != nil {
+			t.Error(err)
+		}
+	}
+
+	out := e.mustRun("job", "run", "nightly")
+
+	if want := "nightly waits: host \"work\" is full\n"; out != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
+	if got := e.job("nightly"); !got.WaitingSince.Equal(before.WaitingSince) || !got.LastRun.IsZero() || len(e.fake.createReqs) != 0 {
+		t.Errorf("job = %+v with %d sessions started, want it to wait since %v and 0", got, len(e.fake.createReqs), before.WaitingSince)
+	}
+}
+
+// A signal that stops the start does not use up the run.
+func TestJobWaitsAgainAfterASignal(t *testing.T) {
+	e := newEnv(t)
+	e.writePrompt("review", "Review the open changes.")
+	e.addJob("nightly", "work", "claude", false)
+	e.wait("nightly", time.Now().Add(-time.Hour))
+	before := e.job("nightly")
+	cfg, err := config.Load(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	e.fake.onCreate = cancel
+	a := &app{cfg: cfg, store: e.store(), ctl: e.fake, out: &bytes.Buffer{}, from: senderFor(registry.Session{})}
+
+	_, err = a.startWaitingJobs(ctx)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want context canceled", err)
+	}
+	if got := e.job("nightly"); !got.WaitingSince.Equal(before.WaitingSince) || !got.LastRun.IsZero() || got.LastResult != "" {
+		t.Errorf("job = %+v, want it to wait since %v with no result", got, before.WaitingSince)
+	}
+	if got := e.newest(); got.State != "stopped" || len(e.fake.stopped) != 1 {
+		t.Errorf("session = %+v with %d stops, want it stopped", got, len(e.fake.stopped))
+	}
+}
+
+// With no rex binary no host can answer. The tick must fail, because a tick
+// that only waits prints nothing.
+func TestJobTickFailsWithNoRexBinary(t *testing.T) {
+	e := newEnv(t)
+	e.writePrompt("review", "Review the open changes.")
+	e.addJob("nightly", "work", "claude", true)
+	e.addJob("sync", "personal", "codex", true)
+	e.fake.pingErr = fmt.Errorf("rex: %w", &exec.Error{Name: "rex", Err: exec.ErrNotFound})
+
+	_, stderr, code := e.regent("job", "tick")
+
+	if code != 1 || !strings.Contains(stderr, "executable file not found") {
+		t.Errorf("exit %d, stderr %q, want exit 1 with the error of rex", code, stderr)
+	}
+	if len(e.fake.pinged) != 1 || len(e.fake.createReqs) != 0 {
+		t.Errorf("%d pings and %d sessions started, want 1 and 0", len(e.fake.pinged), len(e.fake.createReqs))
+	}
+	for _, name := range []string{"nightly", "sync"} {
+		if got := e.job(name); got.WaitingSince.IsZero() || !got.LastRun.IsZero() {
+			t.Errorf("job %s = %+v, want it to wait", name, got)
+		}
 	}
 }
 

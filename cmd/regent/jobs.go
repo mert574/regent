@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
+	"os/exec"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -23,16 +25,16 @@ const jobTime = "2006-01-02 15:04"
 
 // jobAdd saves a new job and prints its next run. It checks the cron spec,
 // the provider, the host and the prompt file first. A job with no host gets
-// its host when it runs.
+// its host when it runs, so at least one host has to allow its provider.
 func (a *app) jobAdd(ctx context.Context, job registry.Job) error {
 	schedule, err := cron.ParseStandard(job.Cron)
 	if err != nil {
 		return fmt.Errorf("cron spec %q: %w", job.Cron, err)
 	}
-	if job.Host == "" {
-		_, err = session.ParseProvider(job.Provider)
-	} else {
+	if job.Host != "" {
 		_, _, err = a.hostFor(job.Host, job.Provider)
+	} else if _, err = session.ParseProvider(job.Provider); err == nil && len(a.hostsFor(job.Provider)) == 0 {
+		err = fmt.Errorf("no host allows %s", job.Provider)
 	}
 	if err != nil {
 		return err
@@ -47,13 +49,24 @@ func (a *app) jobAdd(ctx context.Context, job registry.Job) error {
 	if err := a.store.AddJob(ctx, job); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.out, "%s next run %s\n", job.Name, job.NextRun.Format(jobTime))
+	fmt.Fprintf(a.out, "%s next run %s\n", job.Name, job.NextRun.Local().Format(jobTime))
 	return nil
 }
 
+// hostsFor returns the names of the hosts that allow the provider, sorted.
+func (a *app) hostsFor(provider string) []string {
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(a.cfg.Hosts)) {
+		if a.cfg.Hosts[name].Allows(provider) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // jobLs prints the table of jobs. WAITING is how long a job waits for a host.
-// LAST is how long ago the last run ended, and RESULT is the id of the
-// session it started or the error of the start.
+// LAST is how long ago the last run ended. RESULT is the id of the session
+// that run started or the error of its start.
 func (a *app) jobLs(ctx context.Context) error {
 	jobs, err := a.store.Jobs(ctx, false)
 	if err != nil {
@@ -95,8 +108,9 @@ func (a *app) jobRm(ctx context.Context, names []string) error {
 }
 
 // jobRun runs a job now, as if its time came. It makes the job wait and
-// starts the waiting jobs. When the job found no host it prints why, and the
-// job stays waiting.
+// starts the waiting jobs. That call also starts every other job that waits,
+// so jobRun prints their lines and returns their errors too. When the named
+// job found no host, jobRun prints the reason. The job then stays waiting.
 func (a *app) jobRun(ctx context.Context, name string) error {
 	if err := a.store.SetJobWaiting(ctx, name, time.Now()); err != nil {
 		return err
@@ -137,6 +151,9 @@ func (a *app) jobTick(ctx context.Context) error {
 // run on, the job that waits longest first. It prints one line for every
 // session it started. It knows nothing about cron specs and run times.
 //
+// It first asks Rex for the state of every live session, like ls does. A
+// session that ended since then does not count for its host.
+//
 // A job with a host runs on that host. Any other job can run on every host
 // that allows its provider. A host that has all the live sessions it may have
 // and a host whose Rex server does not answer are left out. A host is asked
@@ -152,8 +169,12 @@ func (a *app) jobTick(ctx context.Context) error {
 // same time start one session. The session starts through start, as a lead
 // that comes from main and has no parent, whoever runs the command. The id of
 // the session or the error of the start is saved in the job. A start that
-// fails ends that run, and the job does not wait again. The returned error
-// has the failed starts of all jobs.
+// fails ends that run. The job waits again with its old waiting time in two
+// cases only. One is a host that filled up after the count. The other is a
+// signal that stopped the start.
+//
+// The returned error has the failed starts of all jobs. When the rex binary
+// is missing, no host can answer. The call then stops and returns that error.
 func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 	jobs, err := a.store.Jobs(ctx, true)
 	if err != nil || len(jobs) == 0 {
@@ -163,21 +184,31 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := a.refresh(ctx, live); err != nil {
+		return nil, err
+	}
 	count := map[string]int{}
 	for _, s := range live {
-		count[s.Host]++
+		if isLive(s.State) {
+			count[s.Host]++
+		}
 	}
 
-	answers := map[string]bool{}
-	answer := func(host config.Host) bool {
-		up, asked := answers[host.Name]
+	// pings has the result of the ping for every host that was asked.
+	pings := map[string]error{}
+	ping := func(host config.Host) error {
+		err, asked := pings[host.Name]
 		if !asked {
 			pingCtx, cancel := context.WithTimeout(ctx, statusTimeout)
 			defer cancel()
-			up = a.ctl.Ping(pingCtx, host.Server) == nil
-			answers[host.Name] = up
+			err = a.ctl.Ping(pingCtx, host.Server)
+			// rex was killed at the timeout. Its error says only that.
+			if err != nil && errors.Is(pingCtx.Err(), context.DeadlineExceeded) {
+				err = fmt.Errorf("no answer after %s", statusTimeout)
+			}
+			pings[host.Name] = err
 		}
-		return up
+		return err
 	}
 
 	starter := *a
@@ -193,33 +224,37 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 		}
 		names := []string{job.Host}
 		if job.Host == "" {
-			names = nil
-			for _, name := range slices.Sorted(maps.Keys(a.cfg.Hosts)) {
-				if a.cfg.Hosts[name].Allows(job.Provider) {
-					names = append(names, name)
-				}
-			}
+			names = a.hostsFor(job.Provider)
 		}
 		target := ""
 		var why []string
+		if len(names) == 0 {
+			why = []string{"no host allows " + job.Provider}
+		}
 		for _, name := range names {
 			host, known := a.cfg.Hosts[name]
-			switch {
-			case !known:
+			if !known {
 				// The host left the config. start says so and that ends the run.
 				target = name
-			case count[name] >= host.MaxSessions:
+				continue
+			}
+			if count[name] >= host.MaxSessions {
 				why = append(why, fmt.Sprintf("host %q is full", name))
-			case !answer(host):
-				why = append(why, fmt.Sprintf("host %q does not answer", name))
-			case target == "" || count[name] < count[target]:
+				continue
+			}
+			err := ping(host)
+			if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
+				return waits, errors.Join(append(errs, err)...)
+			}
+			if err != nil {
+				why = append(why, fmt.Sprintf("host %q does not answer: %v", name, err))
+				continue
+			}
+			if target == "" || count[name] < count[target] {
 				target = name
 			}
 		}
 		if target == "" {
-			if len(names) == 0 {
-				why = []string{"no host allows " + job.Provider}
-			}
 			waits[job.Name] = strings.Join(why, ", ")
 			continue
 		}
@@ -233,9 +268,9 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 			continue
 		}
 		brief, err := a.prompt(job.Prompt)
-		result := ""
+		id := ""
 		if err == nil {
-			result, err = starter.start(ctx, startOptions{
+			id, err = starter.start(ctx, startOptions{
 				host:     target,
 				provider: job.Provider,
 				folder:   job.Folder,
@@ -243,16 +278,26 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 				brief:    brief,
 			})
 		}
-		if err != nil {
-			result = err.Error()
-			errs = append(errs, fmt.Errorf("job %s: %w", job.Name, err))
-		} else {
-			count[target]++
-			fmt.Fprintf(a.out, "%s started %s\n", job.Name, result)
-		}
-		// A signal that cancels ctx must not stop this save.
+
+		// A signal that cancels ctx must not stop the save.
 		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
-		err = a.store.SetJobResult(saveCtx, job.Name, result)
+		switch {
+		case err == nil:
+			count[target]++
+			fmt.Fprintf(a.out, "%s started %s\n", job.Name, id)
+			err = a.store.SetJobResult(saveCtx, job.Name, id)
+		case errors.Is(err, errHostFull):
+			// Another regent process took the last place after the count.
+			waits[job.Name] = fmt.Sprintf("host %q is full", target)
+			err = a.store.SetJobWaiting(saveCtx, job.Name, job.WaitingSince)
+		case ctx.Err() != nil:
+			// A signal stopped the start, so this run did not happen.
+			errs = append(errs, fmt.Errorf("job %s: %w", job.Name, err))
+			err = a.store.SetJobWaiting(saveCtx, job.Name, job.WaitingSince)
+		default:
+			errs = append(errs, fmt.Errorf("job %s: %w", job.Name, err))
+			err = a.store.SetJobResult(saveCtx, job.Name, err.Error())
+		}
 		cancel()
 		if err != nil {
 			errs = append(errs, fmt.Errorf("job %s: %w", job.Name, err))

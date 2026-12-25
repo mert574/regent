@@ -16,7 +16,7 @@
 //
 // A job starts a session with a named prompt at the times of its cron spec.
 // A timer has to run "regent job tick" every minute, because that command
-// starts the jobs.
+// starts the jobs. Only main can add, remove and run jobs.
 //
 // A session that regent started has its token in the REGENT_SENDER variable.
 // A call with that variable set comes from that session. A call without it

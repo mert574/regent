@@ -33,6 +33,7 @@ type fakeControl struct {
 	createErr error
 	onCreate  func() // runs before Create returns
 	onPing    func() // runs before Ping returns
+	pingErr   error  // what Ping returns for a server that is not down
 	ready     session.Status
 	actions   []string
 	statuses  map[string]session.Status // by block
@@ -70,9 +71,9 @@ func (f *fakeControl) Ping(_ context.Context, server string) error {
 		f.onPing()
 	}
 	if f.down[server] {
-		return errors.New("host does not answer")
+		return errors.New("connection refused")
 	}
-	return nil
+	return f.pingErr
 }
 
 func (f *fakeControl) AwaitReady(ctx context.Context, _, _ string) (session.Status, []string, error) {

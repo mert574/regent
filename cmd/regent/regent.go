@@ -45,17 +45,22 @@ A call from inside a session that regent started comes from that session.
 Any other call comes from main. A lead or a worker can start only a worker.
 
 A job starts a session with a named prompt at the times of its cron spec.
-SPEC has the five cron fields in local time. A timer has to run
-"regent job tick" every minute, because that command starts the jobs.
+SPEC has the five cron fields in local time. It can also be a word like
+@daily or @every 2h. CRON_TZ=Zone in front of the fields sets the time zone.
+A timer has to run "regent job tick" every minute, because that command
+starts the jobs. Only main can add, remove and run jobs.
 `
 
 const (
 	// stateStopped is the state stop saves. Rex never reports it.
 	stateStopped = "stopped"
-	// statusTimeout is how long ls and send wait for the state of a session.
+	// statusTimeout is how long a command waits for one answer of Rex. ls and
+	// send ask for the state of a session. The start of the waiting jobs asks
+	// for those states too and asks each host whether it is up.
 	statusTimeout = 5 * time.Second
-	// saveTimeout is how long start may take for one step that has to run
-	// after a signal too. Those steps save the record and stop the session.
+	// saveTimeout is how long one step may take that has to run after a
+	// signal too. Those steps save the record of a new session, stop it and
+	// save how the run of a job ended.
 	saveTimeout = 10 * time.Second
 	// senderEnv is the variable that holds the token of a session. Codex
 	// hides variables with KEY, SECRET or TOKEN in the name from its shell.
@@ -72,6 +77,10 @@ var roles embed.FS
 
 // errUsage means the message is already printed and the exit code is 2.
 var errUsage = errors.New("usage")
+
+// errHostFull is in the error of start when the host has all the live
+// sessions it may have. A job that gets it waits for the host.
+var errHostFull = errors.New("host is full")
 
 // control is the part of session.Control the commands use. Tests put a fake
 // in its place.
@@ -93,7 +102,9 @@ type app struct {
 	out   io.Writer
 	// from says who runs the command. The command line sets it once, from
 	// REGENT_SENDER only. Code that passes on a text of the user works on a
-	// copy of app with from set to fromUser.
+	// copy of app with from set to fromUser. The code that starts a job
+	// session works on a copy with from set to main with no id, so the
+	// session has no parent.
 	from sender
 }
 
@@ -186,7 +197,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	case "send":
 		fs.StringVar(&promptName, "prompt", "", "send the prompt file `name`.md in place of a text")
 	case "job add":
-		fs.StringVar(&cronSpec, "cron", "", "cron `spec` with five fields, in local time")
+		fs.StringVar(&cronSpec, "cron", "", "cron `spec` with five fields in local time. A word like @daily or @every 2h works too")
 		fs.StringVar(&opts.host, "host", "", "host `name` from the config, regent picks a host when it is left out")
 		fs.StringVar(&opts.provider, "provider", "", "claude or codex")
 		fs.StringVar(&opts.folder, "folder", "", "working `dir` on the host")
@@ -222,7 +233,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	case name == "job add" && (cronSpec == "" || opts.folder == "" || promptName == ""):
 		problem = "job add needs --cron, --folder and --prompt"
 	case name == "job add" && (fs.NArg() != 1 || fs.Arg(0) == "" || strings.ContainsFunc(fs.Arg(0), unicode.IsSpace)):
-		problem = "job add needs one JOB name, and the name is one word"
+		problem = "job add needs one JOB name of one word"
 	case name == "job rm" && fs.NArg() == 0:
 		problem = "job rm needs at least one JOB"
 	case name == "job run" && fs.NArg() != 1:
@@ -249,6 +260,11 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		}
 	}
 	a := &app{cfg: cfg, store: store, ctl: newControl(cfg.Rex), out: stdout, from: senderFor(caller)}
+	// A job session is a lead with no parent, so a lead or a worker that
+	// runs a job would start more than a worker.
+	if strings.HasPrefix(name, "job ") && name != "job ls" && (a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker) {
+		return fmt.Errorf("a %s can run only job ls", a.from.kind)
+	}
 
 	switch name {
 	case "start":
@@ -374,7 +390,7 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	}
 	switch {
 	case onHost >= host.MaxSessions:
-		return "", fmt.Errorf("host %q has %d live sessions and its cap is %d, stop one first", host.Name, onHost, host.MaxSessions)
+		return "", fmt.Errorf("%w: host %q has %d live sessions and its cap is %d, stop one first", errHostFull, host.Name, onHost, host.MaxSessions)
 	case children >= a.cfg.MaxChildren:
 		return "", fmt.Errorf("session %s has %d live children and the cap is %d, stop one first", a.from.id, children, a.cfg.MaxChildren)
 	}
@@ -490,7 +506,35 @@ func (a *app) ls(ctx context.Context, all bool) error {
 	if err != nil {
 		return err
 	}
+	unsure, err := a.refresh(ctx, sessions)
+	if err != nil {
+		return err
+	}
 
+	now := time.Now()
+	tw := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tHOST\tPROVIDER\tKIND\tSTATE\tDRIVER\tPARENT\tFOLDER\tCHANGED")
+	for i, s := range sessions {
+		state := stateText(s.State, s.BlockedKind)
+		if unsure[i] {
+			state += "?"
+		}
+		parent := s.ParentID
+		if parent == "" {
+			parent = "-"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Host, s.Provider, s.Kind,
+			state, s.Driver, parent, s.Folder, age(now.Sub(s.UpdatedAt)))
+	}
+	return tw.Flush()
+}
+
+// refresh asks Rex for the state of every live session in sessions at the
+// same time and saves the states that changed. It puts the new states into
+// sessions. The result has one entry for each session. It is true when the
+// session is live and its host gave no answer. That session keeps its saved
+// state.
+func (a *app) refresh(ctx context.Context, sessions []registry.Session) ([]bool, error) {
 	// A nil entry means Rex gave no answer for that session.
 	fresh := make([]*session.Status, len(sessions))
 	var wg sync.WaitGroup
@@ -513,27 +557,20 @@ func (a *app) ls(ctx context.Context, all bool) error {
 	wg.Wait()
 
 	now := time.Now()
-	tw := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tHOST\tPROVIDER\tKIND\tSTATE\tDRIVER\tPARENT\tFOLDER\tCHANGED")
-	for i, s := range sessions {
-		unsure := ""
+	unsure := make([]bool, len(sessions))
+	for i := range sessions {
+		s := &sessions[i]
 		switch status := fresh[i]; {
-		case status == nil && isLive(s.State):
-			unsure = "?"
-		case status != nil && (status.State != s.State || status.BlockedKind != s.BlockedKind):
+		case status == nil:
+			unsure[i] = isLive(s.State)
+		case status.State != s.State || status.BlockedKind != s.BlockedKind:
 			if err := a.store.SetState(ctx, s.ID, status.State, status.BlockedKind); err != nil {
-				return err
+				return nil, err
 			}
 			s.State, s.BlockedKind, s.UpdatedAt = status.State, status.BlockedKind, now
 		}
-		parent := s.ParentID
-		if parent == "" {
-			parent = "-"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Host, s.Provider, s.Kind,
-			stateText(s.State, s.BlockedKind)+unsure, s.Driver, parent, s.Folder, age(now.Sub(s.UpdatedAt)))
 	}
-	return tw.Flush()
+	return unsure, nil
 }
 
 // hosts prints every host with its providers, its live sessions out of its
