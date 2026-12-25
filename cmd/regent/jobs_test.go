@@ -185,8 +185,8 @@ func TestJobLs(t *testing.T) {
 	}
 	e.wait("stuck", time.Now().Add(-2*time.Hour))
 	if err := errors.Join(
-		st.SetJobResult(ctx, "nightly", "abc123"),
-		st.SetJobResult(ctx, "broken", "rex: exit status 1\nno such folder"),
+		st.SetJobResult(ctx, "nightly", "abc123", "abc123"),
+		st.SetJobResult(ctx, "broken", "rex: exit status 1\nno such folder", ""),
 	); err != nil {
 		t.Fatal(err)
 	}

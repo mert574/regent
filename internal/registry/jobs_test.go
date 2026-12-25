@@ -56,7 +56,8 @@ func TestAddAndRemoveJob(t *testing.T) {
 	want := sampleJob("nightly")
 	// AddJob must ignore the waiting time and the last run it is given.
 	withState := want
-	withState.WaitingSince, withState.LastRun, withState.LastResult = time.Unix(1, 0), time.Unix(2, 0), "abc123"
+	withState.WaitingSince, withState.LastRun = time.Unix(1, 0), time.Unix(2, 0)
+	withState.LastResult, withState.LastSession = "abc123", "abc123"
 	mustAddJob(t, st, withState)
 	picks := sampleJob("alpha")
 	picks.Host = ""
@@ -124,6 +125,33 @@ func TestSetJobWaitingAndClaim(t *testing.T) {
 	}
 	if waiting, _ := st.Jobs(ctx, true); !slices.Equal(jobNames(waiting), []string{"a"}) {
 		t.Errorf("waiting after the claim = %v, want a", jobNames(waiting))
+	}
+}
+
+// A run that fails must not lose the session of the run before it.
+func TestSetJobResultKeepsTheLastSession(t *testing.T) {
+	st := openTemp(t)
+	tick(st)
+	mustAddJob(t, st, sampleJob("nightly"))
+
+	steps := []struct {
+		result, session, wantSession string
+	}{
+		{"rex: no such folder", "", ""},
+		{"abc123", "abc123", "abc123"},
+		{"rex: no such folder", "", "abc123"},
+		{"def456", "def456", "def456"},
+	}
+	for i, step := range steps {
+		if err := st.SetJobResult(ctx, "nightly", step.result, step.session); err != nil {
+			t.Fatal(err)
+		}
+		want := sampleJob("nightly")
+		want.LastRun = time.Date(2026, 12, 25, 10, 0, i+1, 0, time.UTC)
+		want.LastResult, want.LastSession = step.result, step.wantSession
+		if got := getJob(t, st, "nightly"); got != want {
+			t.Errorf("step %d: got  %+v\nwant %+v", i, got, want)
+		}
 	}
 }
 

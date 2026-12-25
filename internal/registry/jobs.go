@@ -34,6 +34,10 @@ type Job struct {
 	// LastResult is the id of the session the last run started. When the
 	// start failed it is the text of the error.
 	LastResult string
+	// LastSession is the id of the session that the last run with a working
+	// start made. A run that fails later does not change it. It is empty
+	// when no run of the job started a session yet.
+	LastSession string
 }
 
 var (
@@ -54,12 +58,13 @@ CREATE TABLE IF NOT EXISTS jobs (
 	next_run      TEXT NOT NULL,
 	waiting_since TEXT NOT NULL DEFAULT '',
 	last_run      TEXT NOT NULL DEFAULT '',
-	last_result   TEXT NOT NULL DEFAULT ''
+	last_result   TEXT NOT NULL DEFAULT '',
+	last_session  TEXT NOT NULL DEFAULT ''
 )`
 
 // AddJob saves job as a new job that does not wait and never ran. It uses
 // the name, the cron spec, the host, the provider, the folder, the prompt and
-// NextRun of job and ignores the rest. The error wraps ErrJobExists when the
+// NextRun of job. It ignores the waiting time and the fields of the last run. The error wraps ErrJobExists when the
 // name is taken.
 func (s *Store) AddJob(ctx context.Context, job Job) error {
 	res, err := s.db.ExecContext(ctx,
@@ -84,7 +89,8 @@ func (s *Store) Jobs(ctx context.Context, waiting bool) ([]Job, error) {
 		tail = `WHERE waiting_since != '' ORDER BY waiting_since, name`
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT name, cron, host, provider, folder, prompt, next_run, waiting_since, last_run, last_result FROM jobs `+tail)
+		`SELECT name, cron, host, provider, folder, prompt, next_run, waiting_since, last_run, last_result, last_session
+		 FROM jobs `+tail)
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +101,7 @@ func (s *Store) Jobs(ctx context.Context, waiting bool) ([]Job, error) {
 		var job Job
 		var next, waitingSince, lastRun string
 		err := rows.Scan(&job.Name, &job.Cron, &job.Host, &job.Provider, &job.Folder, &job.Prompt,
-			&next, &waitingSince, &lastRun, &job.LastResult)
+			&next, &waitingSince, &lastRun, &job.LastResult, &job.LastSession)
 		if err != nil {
 			return nil, err
 		}
@@ -162,11 +168,19 @@ func (s *Store) ClaimJob(ctx context.Context, name string) (bool, error) {
 }
 
 // SetJobResult saves how a run of the job ended. It sets LastRun to the
-// current time and LastResult to result. A name that no job has is not an
-// error.
-func (s *Store) SetJobResult(ctx context.Context, name, result string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET last_run = ?, last_result = ? WHERE name = ?`,
-		s.now().UTC().Format(timeLayout), result, name)
+// current time and LastResult to result.
+//
+// For a run that started a session, pass the id of that session as result
+// and as session. It becomes LastSession. For a run whose start failed, pass
+// the text of the error as result and an empty session. LastSession then
+// keeps the id of the earlier run.
+//
+// A name that no job has is not an error.
+func (s *Store) SetJobResult(ctx context.Context, name, result, session string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE jobs SET last_run = ?, last_result = ?, last_session = CASE ? WHEN '' THEN last_session ELSE ? END
+		 WHERE name = ?`,
+		s.now().UTC().Format(timeLayout), result, session, session, name)
 	return err
 }
 

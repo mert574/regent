@@ -279,7 +279,7 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 		case err == nil:
 			count[target]++
 			fmt.Fprintf(a.out, "%s started %s\n", job.Name, id)
-			err = a.store.SetJobResult(saveCtx, job.Name, id)
+			err = a.store.SetJobResult(saveCtx, job.Name, id, id)
 		case errors.Is(err, errHostFull):
 			// Another regent process took the last place after the count.
 			waits[job.Name] = fmt.Sprintf("host %q is full", target)
@@ -290,7 +290,7 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 			err = a.store.SetJobWaiting(saveCtx, job.Name, job.WaitingSince)
 		default:
 			errs = append(errs, fmt.Errorf("job %s: %w", job.Name, err))
-			err = a.store.SetJobResult(saveCtx, job.Name, err.Error())
+			err = a.store.SetJobResult(saveCtx, job.Name, err.Error(), "")
 		}
 		cancel()
 		if err != nil {
