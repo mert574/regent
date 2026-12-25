@@ -33,6 +33,7 @@ Usage:
   regent send [--prompt NAME] ID [TEXT...]
   regent stop ID...
   regent notify [--session ID] TEXT...
+  regent bridge
   regent job add --cron SPEC [--host H] --provider claude|codex --folder DIR --prompt NAME JOB
   regent job ls
   regent job rm JOB...
@@ -42,7 +43,7 @@ Usage:
 Every command takes --config FILE. The default is $REGENT_CONFIG, then
 $XDG_CONFIG_HOME/regent/config.toml, then ~/.config/regent/config.toml.
 An ID can be shortened to a prefix that only one session has.
-notify reads telegram.toml from the folder of the config file.
+notify and bridge read telegram.toml from the folder of the config file.
 
 A call from inside a session that regent started comes from that session.
 Any other call comes from main. A lead or a worker can start only a worker.
@@ -165,7 +166,7 @@ func run(ctx context.Context, args []string, senderToken string, stdout, stderr 
 
 // dispatch parses the flags of the command in args[0], loads the config,
 // opens the registry, finds out who is calling and runs the command. It
-// opens the channel only for notify.
+// opens the channel only for notify and bridge.
 func dispatch(ctx context.Context, args []string, senderToken string, stdout, stderr io.Writer,
 	newControl func(rexBin string) control, openChannel func(configFile string) (channel.Channel, error)) error {
 	if len(args) == 0 {
@@ -174,7 +175,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	}
 	name, args := args[0], args[1:]
 	switch name {
-	case "start", "ls", "hosts", "read", "send", "stop", "notify":
+	case "start", "ls", "hosts", "read", "send", "stop", "notify", "bridge":
 	case "job":
 		if len(args) == 0 || !slices.Contains([]string{"add", "ls", "rm", "run", "tick"}, args[0]) {
 			fmt.Fprintf(stderr, "regent: job needs add, ls, rm, run or tick\n\n%s", usage)
@@ -300,10 +301,13 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 			}
 		}
 		return a.send(ctx, fs.Arg(0), text)
-	case "notify":
+	case "notify", "bridge":
 		ch, err := openChannel(*configPath)
 		if err != nil {
 			return err
+		}
+		if name == "bridge" {
+			return a.bridge(ctx, ch, stderr)
 		}
 		return a.notify(ctx, ch, notifySession, strings.Join(fs.Args(), " "))
 	case "stop":

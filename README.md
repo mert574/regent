@@ -12,7 +12,7 @@ This stops mistakes. It does not stop a session that tries, because every call w
 
 **Tags.** regent puts a tag at the very start of every text it types into a session. The tag is `[main]`, `[lead ID]` or `[worker ID]` and says who sent the text. No flag can change it. A message with no tag was typed by a person in the session itself.
 
-A fourth tag, `[user]`, is for a text you send through a channel like a chat app while you are away. The `regent` command can not produce it, with or without a secret. Only code inside the program can.
+A fourth tag, `[user]`, is for a text you send through a channel like a chat app while you are away. No flag or secret of the `regent` command can produce it. Only code inside the program can. `regent bridge` does it for what you write in Telegram.
 
 **Role text.** A new lead or worker gets a short text in front of its brief. It says who the session is, who it reports to and how to read the tags. It tells the session to end a report with a line that starts with `DONE:` and to ask with a line that starts with `QUESTION:`. A lead also learns how to start and read workers. The texts are in [cmd/regent/roles](cmd/regent/roles). With `handbook` set in the config, a line in front of the role text tells the session to read that folder first. A session of kind main gets no role text and no such line.
 
@@ -114,7 +114,7 @@ regent reads the file from `--config`, then `$REGENT_CONFIG`, then `$XDG_CONFIG_
 
 ## Channel
 
-A channel is how regent reaches you when you are away from the terminal. Telegram is the only one for now. `notify` sends you a message through it.
+A channel is how regent reaches you when you are away from the terminal. Telegram is the only one for now. `notify` sends you a message and `bridge` reads what you write back.
 
 Copy [telegram.example.toml](telegram.example.toml) to `telegram.toml` in the folder of the config file and run `chmod 600` on it. regent refuses the file when other users can read it.
 
@@ -301,7 +301,7 @@ A tick can take longer than a minute, because a session needs up to 30 seconds t
 
 ### notify
 
-Sends a text to you through the channel and prints `notified`. With `--session ID` the text starts with the id of the session.
+Sends a text to you through the channel and prints `notified`. With `--session ID` the text starts with the id of the session. Your reply to that message goes into the session.
 
 ```bash
 regent notify --session 3fa the tests fail, should I fix them or stop?
@@ -313,9 +313,39 @@ This is the message you get.
 [3fa91c] the tests fail, should I fix them or stop?
 ```
 
-A session that calls `notify` with no `--session` means itself, so its message starts with its own id. A call from your shell with no `--session` is about no session and has no id in front.
+A session that calls `notify` with no `--session` means itself, so its message starts with its own id. That is how a session asks you something. Your reply is typed into the session that asked. A call from your shell with no `--session` is about no session and has no id in front.
 
 An empty text is refused. A text that is too long for one Telegram message arrives as several messages.
+
+### bridge
+
+Reads your messages from the channel and answers them. It runs until you stop it, so start it once on the host that runs regent.
+
+```bash
+regent bridge
+```
+
+A reply to a message that regent sent you about a session is typed into that session, the same way `send` does it. The text gets the tag `[user]` in front, so the session knows it is your word. A message about a session starts with its id, like `[3fa91c]`.
+
+Any other message is a command. The first word can have a `/` in front. It can also start with a capital letter, which a phone keyboard adds by itself.
+
+```
+ls
+ls -a
+read 3fa
+send 3fa now run the whole test suite
+stop 3fa91c b07
+```
+
+The text after `send ID` keeps its line breaks. The answer is what the command prints on the command line, or its error. An answer to `read` or `send` starts with the id of the session, so you can reply to it too.
+
+A message that is no command gets a short help text. That goes for a photo, a voice message and a sticker too.
+
+A command has 2 minutes. After that the bridge stops it and the answer says so.
+
+Messages you sent while the bridge was down are handled when it starts. A message the bridge was working on when it stopped is not handled again, so send that one again.
+
+When Telegram can not be reached the bridge prints one line and tries again after 5 seconds.
 
 ## regent on the other machines
 

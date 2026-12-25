@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,12 +10,16 @@ import (
 	"testing"
 
 	"github.com/mert574/regent/internal/channel"
+	"github.com/mert574/regent/internal/config"
 	"github.com/mert574/regent/internal/registry"
+	"github.com/mert574/regent/internal/session"
 )
 
 type fakeChannel struct {
-	sendErr error // Send returns it together with the id
-	sent    []string
+	incoming [][]channel.Message // one batch for every Receive call
+	onEmpty  func()              // runs when Receive has no batch left
+	sendErr  error               // Send returns it together with the id
+	sent     []string
 }
 
 // Send gives the first text the id "m1", the second one "m2" and so on.
@@ -23,8 +28,43 @@ func (f *fakeChannel) Send(_ context.Context, text string) ([]string, error) {
 	return []string{fmt.Sprintf("m%d", len(f.sent))}, f.sendErr
 }
 
-func (f *fakeChannel) Receive(context.Context) ([]channel.Message, error) {
-	return nil, nil
+func (f *fakeChannel) Receive(ctx context.Context) ([]channel.Message, error) {
+	if len(f.incoming) == 0 {
+		f.onEmpty()
+		return nil, ctx.Err()
+	}
+	batch := f.incoming[0]
+	f.incoming = f.incoming[1:]
+	return batch, nil
+}
+
+// bridge runs the bridge until it has handled msgs and returns the answers
+// it sent. Every message comes from its own Receive call.
+func (e *env) bridge(msgs ...channel.Message) []string {
+	e.t.Helper()
+	cfg, err := config.Load(e.configPath)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	for _, m := range msgs {
+		e.ch.incoming = append(e.ch.incoming, []channel.Message{m})
+	}
+	e.ch.onEmpty = cancel
+	before := len(e.ch.sent)
+
+	// The app is the one dispatch makes for the operator. The bridge has to
+	// switch the sender to the user by itself.
+	var out, errOut bytes.Buffer
+	a := &app{cfg: cfg, store: e.store(), ctl: e.fake, out: &out, from: senderFor(registry.Session{})}
+	if err := a.bridge(ctx, &e.ch, &errOut); err != nil {
+		e.t.Fatal(err)
+	}
+	if out.Len() > 0 || errOut.Len() > 0 {
+		e.t.Errorf("the bridge printed %q and %q, want nothing", out.String(), errOut.String())
+	}
+	return e.ch.sent[before:]
 }
 
 // linked returns the session a message of the channel is linked to. It is
@@ -93,5 +133,104 @@ func TestNotifyLinksThePartThatWentOut(t *testing.T) {
 	}
 	if got := e.linked("m1"); got != "aaaaaa" {
 		t.Errorf("the part that went out is linked to %q, want aaaaaa", got)
+	}
+}
+
+func TestReplyGoesIntoTheSession(t *testing.T) {
+	e := newEnv(t)
+	e.seed(row("aaaaaa", "personal", "working"), row("bbbbbb", "work", "working"))
+	e.fake.statuses = map[string]session.Status{"block:aaaaaa": {State: session.StateIdle}}
+
+	e.mustRun("notify", "--session", "aaa", "the", "tests", "failed")
+	if want := []string{"[aaaaaa] the tests failed"}; !slices.Equal(e.ch.sent, want) {
+		t.Errorf("sent = %q, want %q", e.ch.sent, want)
+	}
+
+	answers := e.bridge(channel.Message{ReplyTo: "m1", Text: "ls is not a command here"})
+	if want := []string{"[aaaaaa] sent to aaaaaa"}; !slices.Equal(answers, want) {
+		t.Errorf("answers = %q, want %q", answers, want)
+	}
+
+	// The answer is linked too, so a reply to it reaches the same session.
+	e.bridge(channel.Message{ReplyTo: "m2", Text: "run them again"})
+	// A reply with no text, like a sticker, types nothing.
+	if answers := e.bridge(channel.Message{ReplyTo: "m1"}); len(answers) != 1 || !strings.Contains(answers[0], "Commands:") {
+		t.Errorf("answers to a sticker = %q, want the help text", answers)
+	}
+	want := []sentText{
+		{personalServer, "block:aaaaaa", session.Codex, "[user]", "ls is not a command here"},
+		{personalServer, "block:aaaaaa", session.Codex, "[user]", "run them again"},
+	}
+	if !slices.Equal(e.fake.sent, want) {
+		t.Errorf("typed = %+v, want %+v", e.fake.sent, want)
+	}
+}
+
+func TestBridgeCommands(t *testing.T) {
+	e := newEnv(t)
+	e.seed(
+		row("aaaaaa", "work", "working"),
+		row("bbbbbb", "personal", "idle"),
+		row("cccccc", "work", "working"),
+		row("dddddd", "work", "stopped"),
+	)
+	e.fake.statuses = map[string]session.Status{
+		"block:aaaaaa": {State: session.StateWorking},
+		"block:bbbbbb": {State: session.StateIdle},
+		"block:cccccc": {State: session.StateBlocked, BlockedKind: "permission"},
+	}
+	e.fake.answer = session.Answer{Text: "all tests pass\n"}
+
+	answers := e.bridge(
+		// A reply to a message with no link is read as a command.
+		channel.Message{ReplyTo: "77", Text: "/ls"},
+		// A phone keyboard starts a message with a capital letter.
+		channel.Message{Text: "Send bbb run the tests\n\nthen  commit"},
+		channel.Message{Text: "send ccc hello"},
+		channel.Message{Text: "stop aaa ffffff"},
+		channel.Message{Text: "hello there"},
+		channel.Message{Text: "send bbb"},
+		channel.Message{Text: "Ls -a"},
+		channel.Message{Text: "read bbb"},
+	)
+	if len(answers) != 8 {
+		t.Fatalf("answers = %q, want 8", answers)
+	}
+
+	rows := table(t, answers[0])
+	if got, want := strings.Join(rows["cccccc"], " "), "cccccc work claude worker blocked:permission hub - /src/app"; len(rows) != 3 || got != want {
+		t.Errorf("ls rows = %v", rows)
+	}
+	if rows := table(t, answers[6]); len(rows) != 4 || rows["dddddd"] == nil {
+		t.Errorf("ls -a rows = %v, want the stopped session too", rows)
+	}
+	wantAnswers := []string{
+		"[bbbbbb] sent to bbbbbb",
+		"[cccccc] session cccccc is blocked:permission, answer the prompt in Rex first",
+		"aaaaaa stopped\nsession not found: ffffff",
+	}
+	if !slices.Equal(answers[1:4], wantAnswers) {
+		t.Errorf("answers = %q, want %q", answers[1:4], wantAnswers)
+	}
+	for _, help := range answers[4:6] {
+		if !strings.Contains(help, "send ID TEXT") || !strings.Contains(help, "A reply to a message about a session") {
+			t.Errorf("help = %q", help)
+		}
+	}
+	if answers[7] != "[bbbbbb] all tests pass" {
+		t.Errorf("answer to read = %q", answers[7])
+	}
+
+	want := []sentText{{personalServer, "block:bbbbbb", session.Codex, "[user]", "run the tests\n\nthen  commit"}}
+	if !slices.Equal(e.fake.sent, want) {
+		t.Errorf("typed = %+v, want %+v", e.fake.sent, want)
+	}
+	if want := []string{workServer + " session:aaaaaa"}; !slices.Equal(e.fake.stopped, want) {
+		t.Errorf("stopped = %q, want %q", e.fake.stopped, want)
+	}
+	for messageID, want := range map[string]string{"m1": "", "m2": "bbbbbb", "m3": "cccccc", "m4": "", "m8": "bbbbbb"} {
+		if got := e.linked(messageID); got != want {
+			t.Errorf("answer %s is linked to %q, want %q", messageID, got, want)
+		}
 	}
 }
