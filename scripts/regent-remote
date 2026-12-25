@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Runs regent on the hub over ssh. Install as `regent` on a machine that starts sessions through the hub.
+set -euo pipefail
+: "${REGENT_SENDER:?regent: REGENT_SENDER is not set, this shell is not a regent session}"
+args=""
+if (($#)); then printf -v args '%q ' "$@"; fi
+exec ssh "${REGENT_HUB:-hub}" "REGENT_SENDER=$(printf %q "$REGENT_SENDER") regent $args"
