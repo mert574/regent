@@ -1,4 +1,5 @@
 /regent
 /config.toml
+/telegram.toml
 *.db*
 .claude/memories.local

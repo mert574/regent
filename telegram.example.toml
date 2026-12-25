@@ -1,0 +1,9 @@
+# Copy to ~/.config/regent/telegram.toml, next to config.toml. Then run
+# chmod 600 on it. regent refuses the file when other users can read it.
+
+# The token BotFather gives you for a new bot.
+token = "123456789:replace-with-the-token-of-your-bot"
+
+# Your own Telegram user id. The bot talks to this account only. regent
+# refuses the file while the id is 0.
+allowed_user_id = 0
