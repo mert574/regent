@@ -142,7 +142,7 @@ The two CLIs take the command at different times. Claude takes `/goal` in the mi
 
 When the CLI still waits at a prompt after the startup wait, regent sends nothing. A Claude session has its first message already, so it keeps running and regent prints a line that says the goal was not set. A Codex session has nothing yet. regent stops it and the start fails with the state in the error.
 
-The Rex session of a new session has the label `regent-ID`. The role text asks a lead or worker to keep that label, because it is how you find the session in Rex. A session can still rename itself. regent finds a session by its Rex id, so nothing breaks when that happens.
+The Rex session of a new session has the label `regent-ID`. The role text asks a lead or worker to keep that label, because it is how you find the session in Rex. A session can still rename itself, and Codex does after its first task because Rex's guide for agents tells it to. regent finds a session by its Rex id, so nothing breaks when that happens.
 
 ### ls
 
@@ -184,7 +184,7 @@ Prints the last answer of a session. It comes from the transcript file the CLI i
 regent read b07e2d
 ```
 
-A Codex session has no id that regent knows at the start. The first read finds its transcript by the folder and the start time, then saves the id. For that the hub and the host need the same time zone. Two Codex sessions in the same folder can be mixed up on that first read. The first read also copies that day's Codex transcripts from the host to a temp folder on the hub and deletes them after.
+A Codex session has no id that regent knows at the start. The first read finds its transcript by the folder and the start time, then saves the id. For that the hub and the host need the same time zone. Two Codex sessions in the same folder can be mixed up on that first read. The first read also copies that day's Codex transcripts from the host to a temp folder on the hub and deletes them after. A read copies the transcript with `rex cp`, which needs an open Rex session on the host. So a read of a stopped session fails when it was the last one there.
 
 ### send
 
