@@ -64,8 +64,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 // AddJob saves job as a new job that does not wait and never ran. It uses
 // the name, the cron spec, the host, the provider, the folder, the prompt and
-// NextRun of job. It ignores the waiting time and the fields of the last run. The error wraps ErrJobExists when the
-// name is taken.
+// NextRun of job. It ignores the waiting time and the fields of the last run.
+// The error wraps ErrJobExists when the name is taken.
 func (s *Store) AddJob(ctx context.Context, job Job) error {
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO jobs (name, cron, host, provider, folder, prompt, next_run) VALUES (?, ?, ?, ?, ?, ?, ?)
