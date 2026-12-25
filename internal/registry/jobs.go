@@ -138,14 +138,14 @@ func (s *Store) SetJobWaiting(ctx context.Context, name string, since time.Time)
 		since.UTC().Format(timeLayout), name)
 }
 
-// SetJobDue is for a job whose next run came. It saves next as the next run
-// and makes the job wait since the time since. A job that waits already
-// keeps its older time.
+// SetJobDue makes the job wait because its next run came. It saves next as
+// the new next run and since as the waiting time. A job that waits already
+// keeps its older waiting time.
 //
-// The value due is the next run the caller read from the job. SetJobDue
-// changes the job only while that is still the saved next run. So when two
-// callers see the same run come due, the job waits for it once. A job that
-// is gone or was changed by the other caller is not an error.
+// Pass the next run that was read from the job as due. SetJobDue changes the
+// job only while that is still the saved next run. So when two callers see
+// the same run come due, the job waits for it once. A job that is gone or
+// was changed by the other caller is not an error.
 func (s *Store) SetJobDue(ctx context.Context, name string, due, next, since time.Time) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE jobs SET next_run = ?, waiting_since = CASE waiting_since WHEN '' THEN ? ELSE waiting_since END

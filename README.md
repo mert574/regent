@@ -246,7 +246,7 @@ A job session stays live after its work is done. A live session takes a place on
 
 #### The timer
 
-regent has no process that stays up. `regent job tick` starts the jobs. A timer has to run it every minute. Each run makes the jobs wait whose time came and starts every waiting job that has a host. It prints one line for each session it starts and nothing when no job started. It exits with 1 when a start failed or the `rex` binary is missing.
+regent has no process that stays up. `regent job tick` starts the jobs. A timer has to run it every minute. Each run makes the jobs wait whose time came and starts every waiting job that has a host. It prints one line for each session it starts or stops and nothing else. It exits with 1 when a start failed or the `rex` binary is missing.
 
 One timer is enough for all jobs. It stays the same when you add a job. These two systemd units are an example.
 

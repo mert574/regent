@@ -78,8 +78,9 @@ var roles embed.FS
 // errUsage means the message is already printed and the exit code is 2.
 var errUsage = errors.New("usage")
 
-// errHostFull is in the error of start when the host has all the live
-// sessions it may have. A job that gets it waits for the host.
+// errHostFull is the error start wraps when the host already has all the
+// live sessions it may have. Check for it with errors.Is. A job whose start
+// fails with it waits for the host.
 var errHostFull = errors.New("host is full")
 
 // control is the part of session.Control the commands use. Tests put a fake
@@ -198,7 +199,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		fs.StringVar(&promptName, "prompt", "", "send the prompt file `name`.md in place of a text")
 	case "job add":
 		fs.StringVar(&cronSpec, "cron", "", "cron `spec` with five fields in local time. A word like @daily or @every 2h works too")
-		fs.StringVar(&opts.host, "host", "", "host `name` from the config, regent picks a host when it is left out")
+		fs.StringVar(&opts.host, "host", "", "host `name` from the config. Without it regent picks a host when the job runs")
 		fs.StringVar(&opts.provider, "provider", "", "claude or codex")
 		fs.StringVar(&opts.folder, "folder", "", "working `dir` on the host")
 		fs.StringVar(&promptName, "prompt", "", "the prompt file `name`.md is the brief of the session")
@@ -317,10 +318,10 @@ func (a *app) prompt(name string) (string, error) {
 	return strings.TrimRight(string(data), "\r\n"), nil
 }
 
-// hostFor returns the host with the given name and the provider with the
-// given name. It returns an error when one of them is unknown and when the
-// host does not allow the provider.
-func (a *app) hostFor(name, providerName string) (config.Host, session.Provider, error) {
+// hostAndProvider returns the host and the provider with the given names. It
+// returns an error when one of them is unknown and when the host does not
+// allow the provider.
+func (a *app) hostAndProvider(name, providerName string) (config.Host, session.Provider, error) {
 	host, err := a.cfg.Host(name)
 	if err != nil {
 		return config.Host{}, "", err
@@ -361,7 +362,7 @@ type startOptions struct {
 // that says so. For Codex the first message is still missing at that point,
 // so the start fails.
 func (a *app) start(ctx context.Context, o startOptions) (string, error) {
-	host, provider, err := a.hostFor(o.host, o.provider)
+	host, provider, err := a.hostAndProvider(o.host, o.provider)
 	if err != nil {
 		return "", err
 	}
@@ -506,7 +507,7 @@ func (a *app) ls(ctx context.Context, all bool) error {
 	if err != nil {
 		return err
 	}
-	unsure, err := a.refresh(ctx, sessions)
+	unsure, err := a.refreshStates(ctx, sessions)
 	if err != nil {
 		return err
 	}
@@ -529,12 +530,14 @@ func (a *app) ls(ctx context.Context, all bool) error {
 	return tw.Flush()
 }
 
-// refresh asks Rex for the state of every live session in sessions at the
-// same time and saves the states that changed. It puts the new states into
-// sessions. The result has one entry for each session. It is true when the
-// session is live and its host gave no answer. That session keeps its saved
-// state.
-func (a *app) refresh(ctx context.Context, sessions []registry.Session) ([]bool, error) {
+// refreshStates asks Rex for the state of every live session in sessions at
+// the same time. It saves the states that changed and puts them into
+// sessions.
+//
+// The result has one entry for each session, in the same order. An entry is
+// true when the session is live and its host gave no answer. That session
+// keeps its saved state.
+func (a *app) refreshStates(ctx context.Context, sessions []registry.Session) ([]bool, error) {
 	// A nil entry means Rex gave no answer for that session.
 	fresh := make([]*session.Status, len(sessions))
 	var wg sync.WaitGroup
