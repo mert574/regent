@@ -3,14 +3,20 @@
 // The file is TOML. It lists the hosts regent may start sessions on and the
 // providers each host may run:
 //
-//	db  = "~/.local/share/regent/regent.db"
-//	rex = "rex"
+//	db           = "~/.local/share/regent/regent.db"
+//	rex          = "rex"
+//	prompts      = "~/.config/regent/prompts"
+//	max_children = 6
 //
 //	[hosts.work]
-//	server    = "https://work-mac.example.ts.net"
-//	providers = ["claude"]
+//	server       = "https://work-mac.example.ts.net"
+//	providers    = ["claude"]
+//	note         = "work repos"
+//	max_sessions = 4
 //
-// The db and rex keys are optional.
+// Only the providers of a host are required. The values above are the
+// defaults of the other keys, and a host has no server and no note by default.
+// The key handbook is not in the example. See Config.Handbook.
 package config
 
 import (
@@ -25,8 +31,11 @@ import (
 )
 
 const (
-	defaultDB  = "~/.local/share/regent/regent.db"
-	defaultRex = "rex"
+	defaultDB          = "~/.local/share/regent/regent.db"
+	defaultRex         = "rex"
+	defaultPrompts     = "~/.config/regent/prompts"
+	defaultMaxChildren = 6
+	defaultMaxSessions = 4
 )
 
 var knownProviders = []string{"claude", "codex"}
@@ -41,6 +50,11 @@ type Host struct {
 	// Providers lists the CLIs the host may run. Each one is "claude" or
 	// "codex".
 	Providers []string `toml:"providers"`
+	// Note says in a few words what the host is for. A session reads it when
+	// it picks a host.
+	Note string `toml:"note"`
+	// MaxSessions is how many live sessions the host may have at one time.
+	MaxSessions int `toml:"max_sessions"`
 }
 
 // Allows reports whether the host may run provider.
@@ -55,6 +69,15 @@ type Config struct {
 	DB string `toml:"db"`
 	// Rex is the name or path of the rex binary.
 	Rex string `toml:"rex"`
+	// Prompts is the folder with the named prompts. A leading "~" is already
+	// replaced by the home folder.
+	Prompts string `toml:"prompts"`
+	// MaxChildren is how many live sessions one session may have started.
+	MaxChildren int `toml:"max_children"`
+	// Handbook is a folder with rules that a new lead or worker reads first.
+	// It is kept as written in the file, "~" included, because the session
+	// reads it on its own machine. Empty means there is no handbook.
+	Handbook string `toml:"handbook"`
 	// Hosts maps the name of each host to its settings.
 	Hosts map[string]Host `toml:"hosts"`
 }
@@ -77,8 +100,9 @@ func DefaultPath() string {
 // Load reads and checks the config file at path.
 //
 // It returns an error when the file has a key it does not know, when a host
-// has no providers and when a provider is not "claude" or "codex". A db or
-// rex key that is missing gets its default value.
+// has no providers and when a provider is not "claude" or "codex". A key
+// that is missing gets its default value. For max_children and max_sessions
+// a 0 counts as missing.
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -102,6 +126,15 @@ func Load(path string) (*Config, error) {
 	if cfg.Rex == "" {
 		cfg.Rex = defaultRex
 	}
+	if cfg.Prompts == "" {
+		cfg.Prompts = defaultPrompts
+	}
+	if cfg.Prompts, err = expandHome(cfg.Prompts); err != nil {
+		return nil, fmt.Errorf("%s: prompts: %w", path, err)
+	}
+	if cfg.MaxChildren == 0 {
+		cfg.MaxChildren = defaultMaxChildren
+	}
 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Hosts)) {
 		h := cfg.Hosts[name]
@@ -113,6 +146,9 @@ func Load(path string) (*Config, error) {
 				return nil, fmt.Errorf("%s: host %q has unknown provider %q, want %s",
 					path, name, p, strings.Join(knownProviders, " or "))
 			}
+		}
+		if h.MaxSessions == 0 {
+			h.MaxSessions = defaultMaxSessions
 		}
 		h.Name = name
 		cfg.Hosts[name] = h

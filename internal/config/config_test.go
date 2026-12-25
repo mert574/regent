@@ -22,10 +22,15 @@ func TestLoad(t *testing.T) {
 	path := writeConfig(t, `
 db  = "~/data/regent.db"
 rex = "/opt/rex"
+prompts      = "~/my-prompts"
+max_children = 2
+handbook     = "~/handbook"
 
 [hosts.work]
-server    = "https://work.example"
-providers = ["claude"]
+server       = "https://work.example"
+providers    = ["claude"]
+note         = "work repos"
+max_sessions = 9
 
 [hosts.local]
 providers = ["claude", "codex"]
@@ -41,12 +46,18 @@ providers = ["claude", "codex"]
 	if cfg.Rex != "/opt/rex" {
 		t.Errorf("Rex = %q", cfg.Rex)
 	}
+	if want := filepath.Join(home, "my-prompts"); cfg.Prompts != want || cfg.MaxChildren != 2 {
+		t.Errorf("Prompts = %q, MaxChildren = %d, want %q and 2", cfg.Prompts, cfg.MaxChildren, want)
+	}
+	if cfg.Handbook != "~/handbook" {
+		t.Errorf("Handbook = %q, want it as written", cfg.Handbook)
+	}
 
 	work, err := cfg.Host("work")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if work.Name != "work" || work.Server != "https://work.example" {
+	if work.Name != "work" || work.Server != "https://work.example" || work.Note != "work repos" || work.MaxSessions != 9 {
 		t.Errorf("work = %+v", work)
 	}
 	if !work.Allows("claude") || work.Allows("codex") {
@@ -57,7 +68,7 @@ providers = ["claude", "codex"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	if local.Server != "" || !local.Allows("codex") {
+	if local.Server != "" || !local.Allows("codex") || local.Note != "" || local.MaxSessions != 4 {
 		t.Errorf("local = %+v", local)
 	}
 }
@@ -75,6 +86,12 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.Rex != "rex" {
 		t.Errorf("Rex = %q, want rex", cfg.Rex)
+	}
+	if want := filepath.Join(home, ".config", "regent", "prompts"); cfg.Prompts != want || cfg.MaxChildren != 6 {
+		t.Errorf("Prompts = %q, MaxChildren = %d, want %q and 6", cfg.Prompts, cfg.MaxChildren, want)
+	}
+	if cfg.Handbook != "" {
+		t.Errorf("Handbook = %q, want none", cfg.Handbook)
 	}
 }
 

@@ -1,13 +1,21 @@
 # Copy to ~/.config/regent/config.toml
 
-db  = "~/.local/share/regent/regent.db"   # optional, this is the default
-rex = "rex"                               # optional, path of the rex binary
+db           = "~/.local/share/regent/regent.db"   # optional, this is the default
+rex          = "rex"                               # optional, path of the rex binary
+prompts      = "~/.config/regent/prompts"          # optional, folder of the named prompts
+max_children = 6                                   # optional, live sessions one session may start
+# handbook   = "~/handbook"                        # optional, folder of rules a new lead or worker reads first
 
 # server is the value for `rex -S`. Leave it out for the local Rex server.
+# note tells a session what the host is for. max_sessions is the cap of live
+# sessions on the host, 4 when it is left out.
 [hosts.work]
-server    = "https://work-mac.example.ts.net"
-providers = ["claude"]
+server       = "https://work-mac.example.ts.net"
+providers    = ["claude"]
+note         = "work repos"
+max_sessions = 4
 
 [hosts.personal]
 server    = "https://personal-mac.example.ts.net"
 providers = ["codex"]
+note      = "personal projects"
