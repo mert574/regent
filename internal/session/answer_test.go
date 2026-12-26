@@ -116,7 +116,7 @@ func TestLastAnswerSkipsTakenSessions(t *testing.T) {
 	if got, _ := f.control().LastAnswer(context.Background(), req); got.CLISessionID != leadID {
 		t.Fatalf("with nothing taken got %q, want the older one %q", got.CLISessionID, leadID)
 	}
-	req.Taken = []string{leadID}
+	req.TakenIDs = []string{leadID}
 	if got, _ := f.control().LastAnswer(context.Background(), req); got.CLISessionID != codexID {
 		t.Fatalf("got %q, want %q", got.CLISessionID, codexID)
 	}

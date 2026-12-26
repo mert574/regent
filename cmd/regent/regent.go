@@ -715,7 +715,7 @@ func (a *app) lastAnswer(ctx context.Context, s registry.Session) (session.Answe
 		CLISessionID: s.CLISessionID,
 		Folder:       s.Folder,
 		StartedAt:    s.CreatedAt,
-		Taken:        taken,
+		TakenIDs:     taken,
 	})
 	if answer.CLISessionID != "" && answer.CLISessionID != s.CLISessionID {
 		if err := a.store.SetCLISessionID(ctx, s.ID, answer.CLISessionID); err != nil {

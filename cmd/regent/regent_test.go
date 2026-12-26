@@ -736,7 +736,7 @@ func TestRead(t *testing.T) {
 		t.Errorf("output = %q", out)
 	}
 	// The first read has to find the session, so it skips the ids of the others.
-	want := session.ReadRequest{Server: personalServer, Provider: session.Codex, Folder: "/src/app", StartedAt: saved.CreatedAt, Taken: []string{other.CLISessionID}}
+	want := session.ReadRequest{Server: personalServer, Provider: session.Codex, Folder: "/src/app", StartedAt: saved.CreatedAt, TakenIDs: []string{other.CLISessionID}}
 	if got := e.fake.readReqs[0]; !reflect.DeepEqual(got, want) {
 		t.Errorf("request = %+v, want %+v", got, want)
 	}

@@ -122,10 +122,10 @@ type ReadRequest struct {
 	Folder string
 	// StartedAt is the time the session was started.
 	StartedAt time.Time
-	// Taken are the CLI session ids that other sessions already have. A
+	// TakenIDs are the CLI session ids that other sessions already have. A
 	// search by Folder and StartedAt skips their transcripts, so two Codex
 	// sessions that start in one folder at the same time are not mixed up.
-	Taken []string
+	TakenIDs []string
 }
 
 // Answer is the result of LastAnswer.
@@ -137,9 +137,10 @@ type Answer struct {
 	CLISessionID string
 	// Prompts are the messages that were typed into the CLI, oldest first.
 	// The first message of the session is one of them. What the CLI adds on
-	// its own is left out. That is tool results, notes about the folder and
-	// the output of commands. A typed command, like /goal in Claude, is left
-	// out too. In Codex it is a prompt like any other.
+	// its own is left out, like tool results, notes about the folder, the
+	// output of commands and the message that keeps a Claude goal going.
+	// Claude also leaves out a typed command like /goal. Codex saves it as
+	// a plain message, so for Codex it is a prompt.
 	Prompts []Prompt
 }
 

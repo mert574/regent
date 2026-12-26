@@ -97,8 +97,8 @@ func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, ope
 //
 //  1. It asks Rex for the state of every live session, like ls does.
 //  2. For each session whose state changed since the last tick, or that
-//     reported the same state again, it reads
-//     the transcript when the session is working or done. A message the
+//     reported the same state again, it reads the transcript when the
+//     session is working or done. A message the
 //     user typed there makes the user its driver. A session of kind main
 //     stays with the hub. When the session is done, its last answer waits
 //     to go to its parent. An error or a gone session gets one short line

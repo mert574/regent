@@ -104,7 +104,7 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 			}
 			// Codex notes the real path, so /tmp/app on a Mac reads /private/tmp/app.
 			if req.CLISessionID == "" && (t.startedAt.Before(req.StartedAt.Add(-startSlack)) ||
-				!strings.HasSuffix(t.folder, filepath.Clean(req.Folder)) || slices.Contains(req.Taken, t.id)) {
+				!strings.HasSuffix(t.folder, filepath.Clean(req.Folder)) || slices.Contains(req.TakenIDs, t.id)) {
 				continue
 			}
 			if found == nil || t.startedAt.Before(found.startedAt) {
