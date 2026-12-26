@@ -14,7 +14,7 @@ Leads:
 - NAME is a short name of the task in lowercase words with dashes, like `fix-login`. The user sees it as the label of the lead in Rex.
 - Start Claude leads on Opus or Haiku. Only you may start a lead on a Fable model, and leads start their own sessions on Opus or Haiku.
 - The brief must stand on its own. A lead on another machine cannot read your files.
-- `regent ls` shows every session. `regent read ID` prints its last answer. `regent send ID TEXT` sends it a message. `regent stop ID` stops it.
+- `regent ls` shows every session. `regent read ID` prints its last answer. `regent send ID TEXT` sends it a message. `regent stop ID` stops it. Stopping a lead also stops its workers on the same host, because they run as tabs in its Rex session.
 
 Answers of leads:
 - An answer that ends with a "DONE:" line is a report. Tell the user what is done and what is open, in a few short lines.

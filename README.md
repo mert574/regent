@@ -177,7 +177,7 @@ The two CLIs take the command at different times. Claude takes `/goal` in the mi
 
 When the CLI still waits at a prompt after the startup wait, regent sends nothing. A Claude session has its first message already, so it keeps running and regent prints a line that says the goal was not set. A Codex session has nothing yet. regent stops it and the start fails with the state in the error.
 
-`--name` gives the session a short name, like `fix-parser`. Without it regent makes one from the first words of the goal, else of the brief, else it takes the kind. The orchestrator is named `orchestrator` and a job session has the name of its job.
+`--name` gives the session a short name, like `fix-parser`. regent keeps the first few words of a-z and 0-9, in lowercase and joined by dashes. Without it regent makes one from the first words of the goal, else of the brief, else it takes the kind. The orchestrator is named `orchestrator` and a job session has the name of its job.
 
 Main, a lead and a job each get a Rex session of their own, labelled with the name. Its first window is labelled with the kind, `lead`, `orchestrator` or the job name. A worker whose parent runs on the same host opens as a tab in the Rex session of its parent, labelled `worker: NAME`. The tab opens in the background, so it does not take your keyboard. A worker on another host gets a Rex session of its own, labelled with the name of its parent. When the Rex session of the parent is gone, the worker gets a new session.
 
