@@ -94,3 +94,17 @@ func TestOtherFailureKeepsStderr(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// Inside a Rex block REX_BLOCK limits rex to the session of that block, so
+// New leaves it out. env prints the environment it gets.
+func TestNewRunsWithoutRexBlock(t *testing.T) {
+	t.Setenv("REX_BLOCK", "block:caller")
+	t.Setenv("REX_RUNTIME_DIR", "/run/rex")
+	out, _, err := New("env").Exec(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env := string(out); strings.Contains(env, "REX_BLOCK=") || !strings.Contains(env, "REX_RUNTIME_DIR=/run/rex") {
+		t.Errorf("environment of rex:\n%s", env)
+	}
+}

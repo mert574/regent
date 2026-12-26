@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -51,10 +52,15 @@ type Client struct {
 
 // New returns a Client that runs the rex binary at bin. The value is a path or
 // a name on PATH.
+//
+// The rex commands run without REX_BLOCK. Inside a Rex block that variable
+// makes rex look for -b only in the session of that block, so a regent call
+// from a block would find no other session's block.
 func New(bin string) *Client {
 	return &Client{Exec: func(ctx context.Context, args []string) ([]byte, []byte, error) {
 		var stdout, stderr bytes.Buffer
 		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "REX_BLOCK=") })
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		err := cmd.Run()
 		return stdout.Bytes(), stderr.Bytes(), err
