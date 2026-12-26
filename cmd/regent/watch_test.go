@@ -139,6 +139,12 @@ func TestWatchSendsToMainOrToTheUser(t *testing.T) {
 		t.Error("at the computer with no input saved and the laptop offline")
 	}
 	w.peers = online
+	devices := w.a.cfg.Away.Devices
+	w.a.cfg.Away.Devices = nil
+	if !w.isAway(ctx) {
+		t.Error("at the computer with no input saved and no devices")
+	}
+	w.a.cfg.Away.Devices = devices
 
 	e.seed(watched("cccccc", registry.KindMain, ""), watched("dddddd", registry.KindLead, ""))
 	e.state("cccccc", session.StateIdle)
