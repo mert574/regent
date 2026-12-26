@@ -439,7 +439,9 @@ func answerMarker(answer session.Answer) string {
 // markOld gives every live session that has no marker yet the marker of
 // what it shows now, without sending anything. That is the marker of its
 // last answer when it is done and the error marker when it is in error. So
-// a first watch on a registry from before the watcher sends nothing old.
+// a first watch on a registry from before the watcher sends nothing old. A
+// session with texts that wait is left alone, so what it did while no
+// watcher ran goes out after them.
 func (w *watcher) markOld(ctx context.Context) {
 	live, err := w.a.store.List(ctx, false)
 	if err == nil {
@@ -452,7 +454,7 @@ func (w *watcher) markOld(ctx context.Context) {
 	for _, s := range live {
 		marker := ""
 		switch {
-		case s.Handled != "":
+		case s.Handled != "" || len(w.pending[s.ID]) > 0:
 		case s.State == session.StateError:
 			marker = "error"
 		case s.State == session.StateDone:

@@ -273,6 +273,9 @@ func TestWatchKeepsWaitingTextsOverARestart(t *testing.T) {
 	e.answer("dddddd", "DONE: d")
 	first, _ := e.watcher()
 	first.tick(ctx)
+	// d answers again while no watcher runs.
+	e.state("dddddd", session.StateDone)
+	e.answer("dddddd", "DONE: d again")
 
 	// A new watcher starts the way watch does, and the lead is free now.
 	second, _ := e.watcher()
@@ -284,11 +287,17 @@ func TestWatchKeepsWaitingTextsOverARestart(t *testing.T) {
 	for range 4 {
 		second.tick(ctx)
 	}
+	// A third watcher has nothing left to send.
+	sent := len(e.fake.sent)
 	third, _ := e.watcher()
 	if err := third.loadWaiting(ctx); err != nil {
 		t.Fatal(err)
 	}
+	third.markOld(ctx)
 	third.tick(ctx)
+	if extra := e.fake.sent[sent:]; len(extra) != 0 {
+		t.Errorf("the third watcher sent %+v", extra)
+	}
 
 	var got []string
 	for _, s := range e.fake.sent {
@@ -298,6 +307,7 @@ func TestWatchKeepsWaitingTextsOverARestart(t *testing.T) {
 		"[worker bbbbbb] Session bbbbbb reported an error. Look at it in Rex.",
 		"[worker cccccc] Session cccccc is gone. Its Rex block no longer exists.",
 		"[worker dddddd] DONE: d",
+		"[worker dddddd] DONE: d again",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
