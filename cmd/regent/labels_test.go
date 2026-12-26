@@ -9,9 +9,10 @@ import (
 	"github.com/mert574/regent/internal/session"
 )
 
-// At the end of a turn the watcher asks for the labels that start gave. A tab
-// gets the label of the session that owns its Rex session.
-func TestWatchKeepsTheLabelsOfADoneSession(t *testing.T) {
+// While a session works and when its turn ends, the watcher asks for the
+// labels that start gave. A tab gets the label of the session that owns its
+// Rex session.
+func TestWatchKeepsTheLabels(t *testing.T) {
 	e := newEnv(t)
 	lead := watched("aaaaaa", registry.KindLead, "")
 	lead.Name = "fix-login"
@@ -24,11 +25,14 @@ func TestWatchKeepsTheLabelsOfADoneSession(t *testing.T) {
 	busy := watched("eeeeee", registry.KindLead, "")
 	busy.Name = "busy"
 	old := watched("ffffff", registry.KindLead, "")
-	e.seed(lead, tab, remote, typed, busy, old)
+	idle := watched("gggggg", registry.KindLead, "")
+	idle.Name = "idle"
+	e.seed(lead, tab, remote, typed, busy, old, idle)
 	for _, id := range []string{"aaaaaa", "bbbbbb", "cccccc", "dddddd", "ffffff"} {
 		e.state(id, session.StateDone)
 	}
 	e.state("eeeeee", session.StateWorking)
+	e.state("gggggg", session.StateIdle)
 	w, _ := e.watcher()
 
 	w.tick(ctx)
@@ -37,6 +41,7 @@ func TestWatchKeepsTheLabelsOfADoneSession(t *testing.T) {
 		"session:aaaaaa fix-login |  lead",
 		"session:aaaaaa fix-login | window:b worker: tests",
 		"session:cccccc fix-login |  worker: remote-tests",
+		"session:eeeeee busy |  lead",
 	}
 	if !reflect.DeepEqual(e.fake.labels, want) {
 		t.Fatalf("labels\n got %q\nwant %q", e.fake.labels, want)

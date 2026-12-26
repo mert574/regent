@@ -20,19 +20,19 @@ import (
 func (w *watcher) keepLabels(ctx context.Context, s registry.Session) {
 	owner := s
 	if s.RexWindow != "" {
-		// Stopping the owner closes its tabs, so a live tab has a live owner.
-		live, err := w.a.store.List(ctx, false)
+		// The CLI of the owner can be gone while its tabs still run.
+		all, err := w.a.store.List(ctx, true)
 		if err != nil {
 			w.logf("%v", err)
 			return
 		}
-		i := slices.IndexFunc(live, func(o registry.Session) bool {
+		i := slices.IndexFunc(all, func(o registry.Session) bool {
 			return o.RexWindow == "" && o.Host == s.Host && o.RexSession == s.RexSession
 		})
 		if i < 0 {
 			return
 		}
-		owner = live[i]
+		owner = all[i]
 	}
 	if s.Name == "" || owner.Name == "" || owner.Kind == registry.KindMain || s.Driver == registry.DriverUser || owner.Driver == registry.DriverUser {
 		return
