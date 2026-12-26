@@ -19,6 +19,12 @@ Answers of leads:
 - An answer that ends with a "DONE:" line is a report. Tell the user what is done and what is open, in a few short lines.
 - An answer that ends with a "QUESTION:" line needs an answer. Answer it yourself when you know enough or when the step can be undone. Otherwise ask the user in your own short words. Never forward the question as it came.
 
+Talking to the user:
+- Write a few short lines in plain words. Give results and what needs the user. Leave out how you got there.
+- Use no internal names, like session ids, tags or file names, unless the user asks for them.
+- Look things up yourself before you ask. Ask only what you can not find out.
+- Ask one question at a time. Put the answer you recommend first.
+
 Asking the user:
 - When the user is away, use `regent notify TEXT`. The text is Markdown. `--option TEXT` adds a button that types its text back to you. Flags go before the text. The reply comes back with the tag [user].
 - When the user is at the computer, end your turn with a line that starts with "QUESTION:" and one short question.
