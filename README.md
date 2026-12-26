@@ -217,7 +217,7 @@ The count comes from the states regent saved last. `regent ls` brings them up to
 
 ### read
 
-Prints the last answer of a session. It comes from the transcript file the CLI itself writes on its machine, so it is the whole answer and has no screen layout in it. When the session has not answered yet, `read` says so and exits with 1. Rex can report a session `done` a moment before the CLI writes the end of the turn. So a read of a `done` session waits up to 10 seconds for the record that ends the turn, and the watcher reads that way too.
+Prints the last answer of a session. It comes from the transcript file the CLI itself writes on its machine, so it is the whole answer and has no screen layout in it. When the session has not answered yet, `read` says so and exits with 1. Rex can report a session `done` a moment before the CLI writes the end of the turn. So when Rex reports `done`, the read waits up to 10 seconds for the record that ends the turn. The watcher reads that way too.
 
 ```bash
 regent read b07e2d

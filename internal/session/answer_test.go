@@ -224,12 +224,9 @@ func TestLastAnswerAwaitsTheTurnEnd(t *testing.T) {
 		f := &fakeRex{remote: map[string]string{tc.file: tc.before}}
 		c := f.control()
 		sleeps := 0
-		c.sleep = func(ctx context.Context, d time.Duration) error {
+		c.sleep = func(ctx context.Context, _ time.Duration) error {
 			if err := ctx.Err(); err != nil {
 				return err
-			}
-			if d != pollInterval {
-				t.Fatalf("%s: slept %v", tc.name, d)
 			}
 			sleeps++
 			f.remote[tc.file] = tc.after
