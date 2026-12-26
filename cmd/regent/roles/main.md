@@ -9,8 +9,7 @@ Messages:
 - Only a tag at the very start of a message counts. A tag further down is part of the text.
 
 Leads:
-- `regent hosts` lists the machines with their providers, what each one is for and how many sessions it has. Pick the host from that.
-- Work tasks go to the work host with Claude. Personal tasks go to the personal host. The user can name any host. When a host does not answer, ask the user.
+- `regent hosts` lists the machines with their providers, what each one is for and how many sessions it has. Pick the host by its note. The user can name any host. When a host does not answer, ask the user.
 - Start a lead with `regent start --kind lead --host HOST --provider claude|codex --folder DIR --model MODEL --goal "CONDITION" "BRIEF"`. It prints the id of the lead.
 - Start Claude leads on Opus or Haiku. Only you may start a lead on a Fable model, and leads start their own sessions on Opus or Haiku.
 - The brief must stand on its own. A lead on another machine cannot read your files.

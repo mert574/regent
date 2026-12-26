@@ -276,7 +276,7 @@ Each look does four things.
 3. When you typed into a session, the session becomes yours. `ls` shows `user` under DRIVER, and the watcher sends it nothing and passes nothing on from it.
 4. It starts the waiting jobs, like `job tick`.
 
-The parent is the session that started it. Without a live one it is the live session of kind main. With no main the answer goes to you through the channel, and a reply goes into the session. A parent that is busy gets the text at a later look. A text for main ends with a line that says if you are away. regent saves a marker of every answer it passed on, so nothing goes out twice, also after a restart.
+The parent is the session that started it. Without a live one it is the live session of kind main. With no main the answer goes to you through the channel, and a reply goes into the session. A parent you drive is passed over in the same way. A parent that is busy gets the text at a later look, and a parent gets one text per look. A text for main ends with a line that says if you are away. regent saves a marker of every answer it passed on, so nothing goes out twice, also after a restart. When the watcher starts, it marks what every session shows at that moment, so nothing from before goes out.
 
 You typed into a session when a message there has no sender tag. regent reads the transcript of the CLI for that, and only when the state changed. The `/goal` that `start` types is not yours, and neither are tool results, notes of the CLI and command output. In the chat of kind main a message from you counts too, but the chat stays with the hub.
 
@@ -334,7 +334,7 @@ A job session stays live after its work is done. A live session takes a place on
 
 #### The timer
 
-regent has no process that stays up. `regent job tick` starts the jobs. A timer has to run it every minute. Each run makes the jobs wait whose time came and starts every waiting job that has a host. It prints one line for each session it starts or stops and nothing else. It exits with 1 when a start failed or the `rex` binary is missing.
+`regent job tick` starts the jobs. A timer has to run it every minute. `regent watch` also starts the waiting jobs on each look, but only the tick makes a job wait when its time comes. Each run makes the jobs wait whose time came and starts every waiting job that has a host. It prints one line for each session it starts or stops and nothing else. It exits with 1 when a start failed or the `rex` binary is missing.
 
 One timer is enough for all jobs. It stays the same when you add a job. These two systemd units are an example.
 
