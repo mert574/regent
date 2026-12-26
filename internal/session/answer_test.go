@@ -214,8 +214,9 @@ func TestLastAnswerAwaitsTheTurnEnd(t *testing.T) {
 			ReadRequest{Provider: Codex, Folder: "/tmp/app", StartedAt: codexStart, AwaitEnd: 10 * time.Second}, "All pass.", 1},
 		{"no text before the end", claudeName, claudePrompt, claudePrompt + claudeText("All pass.") + claudeEnd,
 			ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 10 * time.Second}, "All pass.", 1},
-		{"the end never comes", claudeName, claudeMid, claudeMid,
-			ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 2 * time.Second}, "Running the tests now.", 4},
+		// An empty after makes every copy after the first one fail.
+		{"a copy fails", claudeName, claudeMid, "",
+			ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 10 * time.Second}, "Running the tests now.", 1},
 		{"no wait asked", claudeName, claudeMid, claudeMid + claudeText("All pass.") + claudeEnd,
 			ReadRequest{Provider: Claude, CLISessionID: claudeID}, "Running the tests now.", 0},
 	}
@@ -223,12 +224,18 @@ func TestLastAnswerAwaitsTheTurnEnd(t *testing.T) {
 		f := &fakeRex{remote: map[string]string{tc.file: tc.before}}
 		c := f.control()
 		sleeps := 0
-		c.sleep = func(_ context.Context, d time.Duration) error {
+		c.sleep = func(ctx context.Context, d time.Duration) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if d != pollInterval {
 				t.Fatalf("%s: slept %v", tc.name, d)
 			}
 			sleeps++
 			f.remote[tc.file] = tc.after
+			if tc.after == "" {
+				f.stderr = map[string]string{"cp": "Error: connection refused"}
+			}
 			return nil
 		}
 		got, err := c.LastAnswer(context.Background(), tc.req)
@@ -247,6 +254,29 @@ func TestLastAnswerAwaitsTheTurnEnd(t *testing.T) {
 		if tc.wantSleeps > 0 {
 			wantCall(t, last, "cp", poll, copyDir(last)+"/")
 		}
+	}
+}
+
+// The wait ends after AwaitEnd by the clock, so slow copies cannot stretch it.
+func TestLastAnswerStopsWaitingAtTheTimeout(t *testing.T) {
+	mid := `{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"Running the tests now."}]}}` + "\n"
+	f := &fakeRex{remote: map[string]string{".claude/projects/-work-project/" + claudeID + ".jsonl": mid}}
+	c := f.control()
+	c.sleep = sleep
+	start := time.Now()
+	got, err := c.LastAnswer(context.Background(), ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 1200 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Text != "Running the tests now." {
+		t.Fatalf("got %+v", got)
+	}
+	if took := time.Since(start); took < time.Second || took > 2*time.Second {
+		t.Fatalf("the read took %v", took)
+	}
+	// One copy to find it and one after each of the two sleeps that fit.
+	if len(f.calls) != 3 {
+		t.Fatalf("calls = %q", f.calls)
 	}
 }
 

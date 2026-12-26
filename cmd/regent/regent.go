@@ -749,7 +749,12 @@ func (a *app) read(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	answer, err := a.lastAnswer(ctx, s)
+	// The read waits only for a done session, so it asks Rex for the state.
+	sessions := []registry.Session{s}
+	if _, err := a.refreshStates(ctx, sessions); err != nil {
+		return err
+	}
+	answer, err := a.lastAnswer(ctx, sessions[0])
 	if errors.Is(err, session.ErrNoAnswer) {
 		return fmt.Errorf("session %s has not answered yet", s.ID)
 	}

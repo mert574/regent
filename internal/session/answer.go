@@ -43,7 +43,8 @@ const startSlack = 5 * time.Second
 // With req.AwaitEnd set, LastAnswer copies the transcript again until it
 // shows the end of the last turn. Claude writes a turn_duration record there
 // and Codex a task_complete or turn_aborted record. When the record does not
-// come within req.AwaitEnd, LastAnswer returns what the transcript has then.
+// come within req.AwaitEnd, or a copy fails, LastAnswer returns what the last
+// good copy had.
 //
 // The Answer also has the messages that were typed into the CLI, with and
 // without ErrNoAnswer.
@@ -84,7 +85,7 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 			c.Stop(ctx, req.Server, holder, "")
 		}
 	}()
-	copyFiles := func(pattern string) error {
+	copyFiles := func(ctx context.Context, pattern string) error {
 		err := c.rex.Copy(ctx, req.Server, pattern, dir)
 		if !errors.Is(err, rex.ErrNoSession) || holder != "" {
 			return err
@@ -101,7 +102,7 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 	var found *transcript
 	for _, patterns := range searches {
 		for _, pattern := range patterns {
-			if err := copyFiles(pattern); err != nil && !errors.Is(err, rex.ErrNotFound) {
+			if err := copyFiles(ctx, pattern); err != nil && !errors.Is(err, rex.ErrNotFound) {
 				return Answer{}, err
 			}
 		}
@@ -129,20 +130,16 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 	}
 	id := cmp.Or(req.CLISessionID, found.id)
 
-	for waited := time.Duration(0); !found.ended && waited < req.AwaitEnd; waited += pollInterval {
-		if err := c.sleep(ctx, pollInterval); err != nil {
-			return Answer{}, err
-		}
+	waitCtx, cancel := context.WithTimeout(ctx, req.AwaitEnd)
+	defer cancel()
+	for !found.ended && c.sleep(waitCtx, pollInterval) == nil {
 		// The read must see the new copy only, never the old one.
-		if err := os.Remove(found.path); err != nil {
-			return Answer{}, err
-		}
-		if err := copyFiles(byID(id)); err != nil {
-			return Answer{}, err
+		if os.Remove(found.path) != nil || copyFiles(waitCtx, byID(id)) != nil {
+			break
 		}
 		t, err := readTranscript(found.path)
 		if err != nil {
-			return Answer{}, err
+			break
 		}
 		found = &t
 	}

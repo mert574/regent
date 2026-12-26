@@ -133,7 +133,10 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 func (f *fakeRex) control() *Control {
 	return &Control{
 		rex: &rex.Client{Exec: f.exec},
-		sleep: func(_ context.Context, d time.Duration) error {
+		sleep: func(ctx context.Context, d time.Duration) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			f.sleeps = append(f.sleeps, d)
 			return nil
 		},

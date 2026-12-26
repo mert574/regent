@@ -821,7 +821,9 @@ func TestRead(t *testing.T) {
 	e := newEnv(t)
 	other := row("bbbbbb", "personal", "stopped")
 	other.CLISessionID = "019b5c0e-0000-7222-8333-444455556666"
-	e.seed(row("aaaaaa", "personal", "done"), other)
+	// The saved state is old. Rex says the session is done now.
+	e.seed(row("aaaaaa", "personal", "working"), other)
+	e.fake.statuses = map[string]session.Status{"block:aaaaaa": {State: session.StateDone}}
 	saved := e.get("aaaaaa")
 	e.fake.answer = session.Answer{Text: "all tests pass\n", CLISessionID: "019b5c0e-1111-7222-8333-444455556666"}
 
@@ -843,9 +845,10 @@ func TestRead(t *testing.T) {
 	}
 
 	// Only a done session waits for the end of its turn.
-	e.mustRun("read", "bbbbbb")
+	e.fake.statuses["block:aaaaaa"] = session.Status{State: session.StateWorking}
+	e.mustRun("read", "aaaaaa")
 	if got := e.fake.readReqs[2].AwaitEnd; got != 0 {
-		t.Errorf("read of a stopped session waits %v", got)
+		t.Errorf("read of a working session waits %v", got)
 	}
 
 	e.fake.answer, e.fake.answerErr = session.Answer{}, session.ErrNoAnswer
