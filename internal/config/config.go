@@ -91,7 +91,8 @@ type Config struct {
 
 // Away is the [away] table. The user counts as away when every device is
 // offline in Tailscale, or when the last message the user typed into a
-// session is older than Quiet.
+// session is older than Quiet. Before the user typed into any session only
+// the devices count, and with no devices the user is away.
 type Away struct {
 	// Devices are the Tailscale host names of the computers of the user. A
 	// phone is not one of them. With no devices only Quiet counts.

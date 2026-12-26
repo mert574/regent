@@ -285,7 +285,7 @@ The parent is the session that started it. Without a live one it is the live ses
 
 You typed into a session when a message there has no sender tag. regent reads the transcript of the CLI for that, and only when the state changed. The `/goal` that `start` types is not yours, and neither are tool results, notes of the CLI and command output. In the chat of kind main a message from you counts too, but the chat stays with the hub.
 
-You count as away when every one of your computers is offline in Tailscale, or when your last message in any session is older than `quiet`. A failed `tailscale` call counts as online.
+You count as away when every one of your computers is offline in Tailscale, or when your last message in any session is older than `quiet`. Before you typed into any session only Tailscale counts, and with no `devices` you count as away. A failed `tailscale` call counts as online. Away only picks where a question for you goes. The chat of kind main answers every question of a lead it can decide itself, and asks you only the rest.
 
 ```toml
 [away]
