@@ -73,6 +73,8 @@ func TestCreateAndGet(t *testing.T) {
 	want.ParentID = "aaaaaa"
 	want.Driver = DriverUser
 	want.Model = "opus"
+	want.Name = "fix-login"
+	want.RexWindow = "window:2"
 	// Create must ignore the times it is given.
 	want.CreatedAt = time.Unix(1, 0)
 	mustCreate(t, st, want)
@@ -183,7 +185,8 @@ func TestOpenAFileOfTheFirstVersion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := st.Get(ctx, "abc123"); err != nil || got.State != "working" || got.Token != "" || got.Model != "" {
+		if got, err := st.Get(ctx, "abc123"); err != nil || got.State != "working" || got.Token != "" || got.Model != "" ||
+			got.Name != "" || got.RexWindow != "" {
 			t.Errorf("old row = %+v, %v", got, err)
 		}
 		st.Close()
@@ -198,8 +201,11 @@ func TestOpenAFileOfTheFirstVersion(t *testing.T) {
 	child.ParentID = "abc123"
 	child.Token = NewToken()
 	child.Model = "haiku"
+	child.Name = "fix-login"
+	child.RexWindow = "window:2"
 	mustCreate(t, st, child)
-	if got, err := st.ByToken(ctx, child.Token); err != nil || got.ID != "def456" || got.Model != "haiku" {
+	if got, err := st.ByToken(ctx, child.Token); err != nil || got.ID != "def456" || got.Model != "haiku" ||
+		got.Name != "fix-login" || got.RexWindow != "window:2" {
 		t.Errorf("ByToken = %q %q, %v, want def456 haiku", got.ID, got.Model, err)
 	}
 }

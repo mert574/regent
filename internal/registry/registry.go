@@ -76,8 +76,17 @@ type Session struct {
 	// Model is the model the session was started with. It is empty for the
 	// default model of the CLI.
 	Model string
-	// RexSession is the id Rex gave the session.
+	// Name is the short readable name of the session, like "fix-login". Its
+	// Rex session or tab is labelled with it. It is empty in a record made
+	// before names existed.
+	Name string
+	// RexSession is the id of the Rex session the CLI runs in.
 	RexSession string
+	// RexWindow is the id of the Rex tab the CLI runs in when that tab is in
+	// the Rex session of another record, like a worker in the session of its
+	// lead. It is empty when the record owns RexSession. Stopping an owner
+	// kills RexSession. Stopping a tab closes only RexWindow.
+	RexWindow string
 	// RexBlock is the id of the terminal block the CLI runs in.
 	RexBlock string
 	// CLISessionID is the session id of the CLI itself. For Codex it is empty
@@ -138,7 +147,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 	token          TEXT NOT NULL DEFAULT '',
 	model          TEXT NOT NULL DEFAULT '',
 	handled        TEXT NOT NULL DEFAULT '',
-	last_input     TEXT NOT NULL DEFAULT ''
+	last_input     TEXT NOT NULL DEFAULT '',
+	name           TEXT NOT NULL DEFAULT '',
+	rex_window     TEXT NOT NULL DEFAULT ''
 )`
 
 // addedColumns are the columns of the sessions table that came after its
@@ -148,10 +159,13 @@ var addedColumns = []struct{ name, definition string }{
 	{"model", "TEXT NOT NULL DEFAULT ''"},
 	{"handled", "TEXT NOT NULL DEFAULT ''"},
 	{"last_input", "TEXT NOT NULL DEFAULT ''"},
+	{"name", "TEXT NOT NULL DEFAULT ''"},
+	{"rex_window", "TEXT NOT NULL DEFAULT ''"},
 }
 
 const columns = `id, host, folder, provider, rex_session, rex_block, cli_session_id,
-	state, blocked_kind, kind, parent_id, driver, created_at, updated_at, token, model, handled, last_input`
+	state, blocked_kind, kind, parent_id, driver, created_at, updated_at, token, model, handled, last_input,
+	name, rex_window`
 
 // timeLayout is UTC with a fixed width, so the saved text sorts by time.
 const timeLayout = "2006-01-02T15:04:05.000Z"
@@ -224,10 +238,10 @@ func (s *Store) Close() error {
 func (s *Store) Create(ctx context.Context, sess Session) error {
 	now := s.now().UTC().Format(timeLayout)
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO sessions (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.ID, sess.Host, sess.Folder, sess.Provider, sess.RexSession, sess.RexBlock, sess.CLISessionID,
 		sess.State, sess.BlockedKind, string(sess.Kind), sess.ParentID, string(sess.Driver), now, now, sess.Token, sess.Model,
-		sess.Handled, formatTime(sess.LastInput))
+		sess.Handled, formatTime(sess.LastInput), sess.Name, sess.RexWindow)
 	if err != nil {
 		return fmt.Errorf("create session %s: %w", sess.ID, err)
 	}
@@ -342,7 +356,7 @@ func (s *Store) query(ctx context.Context, tail string, args ...any) ([]Session,
 		var created, updated, lastInput string
 		err := rows.Scan(&sess.ID, &sess.Host, &sess.Folder, &sess.Provider, &sess.RexSession, &sess.RexBlock,
 			&sess.CLISessionID, &sess.State, &sess.BlockedKind, &sess.Kind, &parent, &sess.Driver, &created, &updated, &sess.Token, &sess.Model,
-			&sess.Handled, &lastInput)
+			&sess.Handled, &lastInput, &sess.Name, &sess.RexWindow)
 		if err != nil {
 			return nil, err
 		}
