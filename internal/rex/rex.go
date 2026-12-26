@@ -175,6 +175,31 @@ func (c *Client) RenameWindow(ctx context.Context, server, session, win, label s
 	return err
 }
 
+// Labels returns the label of session and the labels of its windows, by
+// window id. Pass the id of the session, since labels do not have to be
+// unique. A session that does not exist is ErrNotFound.
+func (c *Client) Labels(ctx context.Context, server, session string) (label string, windows map[string]string, err error) {
+	out, err := c.run(ctx, server, "session", "inspect", session, "--json")
+	if err != nil {
+		return "", nil, err
+	}
+	var inspected struct {
+		Label   string `json:"label"`
+		Windows []struct {
+			WindowID string `json:"window_id"`
+			Label    string `json:"label"`
+		} `json:"windows"`
+	}
+	if err := json.Unmarshal(out, &inspected); err != nil {
+		return "", nil, fmt.Errorf("rex session inspect: reading output: %w", err)
+	}
+	windows = map[string]string{}
+	for _, w := range inspected.Windows {
+		windows[w.WindowID] = w.Label
+	}
+	return inspected.Label, windows, nil
+}
+
 // CloseWindow closes the window win of session and ends every program that
 // runs in it. win is the id or the label of the window. The session stays.
 // A window that does not exist is ErrNotFound.

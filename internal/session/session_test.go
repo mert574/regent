@@ -76,6 +76,7 @@ type fakeRex struct {
 	remote      map[string]string // files on the server for cp, path under the home folder -> content
 	stderr      map[string]string // subcommand -> stderr, the call then fails
 	noSession   bool              // the server has no session until rex new runs
+	inspect     string            // the output of session inspect
 	calls       [][]string
 	sleeps      []time.Duration
 	statusSeen  int
@@ -101,6 +102,8 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 		return []byte(newOut), nil, nil
 	case "window new":
 		return []byte(windowOut), nil, nil
+	case "session inspect":
+		return []byte(f.inspect), nil, nil
 	case "block":
 		i := min(f.statusSeen, len(f.statuses)-1)
 		f.statusSeen++
@@ -276,6 +279,35 @@ func TestCreateKeepsTheSessionWhenTheRenameFails(t *testing.T) {
 	}
 	if got.RexBlock != "block:b1" || got.LabelErr == nil || !strings.Contains(got.LabelErr.Error(), "rename went wrong") {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+// The CLI in the tab window:w2 renamed the whole session and its tab.
+func TestKeepLabelsRenamesBack(t *testing.T) {
+	f := &fakeRex{inspect: `{"label":"write-pong","windows":[{"window_id":"window:w1","label":"lead"},{"window_id":"window:w2","label":"pong"}]}`}
+	changed, err := f.control().KeepLabels(context.Background(), "hub", "session:s1", "fix-bug", "window:w2", "worker: tests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"write-pong -> fix-bug", "pong -> worker: tests"}; !reflect.DeepEqual(changed, want) {
+		t.Fatalf("changed = %q, want %q", changed, want)
+	}
+	if len(f.calls) != 3 {
+		t.Fatalf("calls = %q", f.calls)
+	}
+	wantCall(t, f.calls[0], "-S", "hub", "session", "inspect", "session:s1", "--json")
+	wantCall(t, f.calls[1], "-S", "hub", "session", "rename", "session:s1", "fix-bug")
+	wantCall(t, f.calls[2], "-S", "hub", "window", "rename", "window:w2", "worker: tests", "-s", "session:s1")
+}
+
+func TestKeepLabelsChangesNothingWhenTheLabelsAreRight(t *testing.T) {
+	f := &fakeRex{inspect: `{"label":"fix-bug","windows":[{"window_id":"window:w1","label":"lead"}]}`}
+	changed, err := f.control().KeepLabels(context.Background(), "hub", "session:s1", "fix-bug", "", "lead")
+	if err != nil || changed != nil {
+		t.Fatalf("changed = %q, err = %v", changed, err)
+	}
+	if got := subcommands(f.calls); !reflect.DeepEqual(got, []string{"session"}) {
+		t.Fatalf("calls = %q", f.calls)
 	}
 }
 
