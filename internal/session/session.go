@@ -185,6 +185,17 @@ var ErrNoAnswer = errors.New("session has not answered yet")
 // or is not on the screen. Send then typed nothing.
 var ErrInputBusy = errors.New("the input line of the session has text or is not on the screen, so nothing was sent")
 
+// ErrInputEdited is returned by Send when the input line changed between the
+// text and the Enter. The text stays in the line unsent, together with what
+// the user typed. Do not send it again, because the line already holds it.
+var ErrInputEdited = errors.New("the input line of the session changed before Enter, so the message was typed but not sent")
+
+// The markers around a bracketed paste.
+const (
+	pasteStart = "\x1b[200~"
+	pasteEnd   = "\x1b[201~"
+)
+
 const (
 	pollInterval    = 500 * time.Millisecond
 	startTimeout    = 30 * time.Second
@@ -431,8 +442,14 @@ func (c *Control) choose(ctx context.Context, server, block string, p startupPro
 // CLI is empty. Otherwise it returns ErrInputBusy at once, so the text never
 // mixes with a line the user is still typing. The caller can try again later.
 // A screen that shows no input line, like a dialog, is ErrInputBusy too.
-// Between the read and the Enter a key the user types still goes in with the
-// message.
+//
+// Codex needs a pause between the text and the Enter. After that pause Send
+// reads the screen again and presses Enter only when the input line shows
+// the message and nothing else. When the user typed in the meantime, Send
+// leaves the line as it is and returns ErrInputEdited. A key the user types
+// between that last read and the Enter still goes in with the message. For
+// Claude the Enter follows the text at once, so that gap is the time of one
+// call to Rex.
 //
 // Send does not look at the state of the session.
 func (c *Control) Send(ctx context.Context, server, block string, provider Provider, tag, text string) error {
@@ -451,7 +468,7 @@ func (c *Control) Send(ctx context.Context, server, block string, provider Provi
 	}
 	// Without bracketed paste a line break submits the text early.
 	if strings.ContainsAny(text, "\r\n") {
-		text = "\x1b[200~" + text + "\x1b[201~"
+		text = pasteStart + text + pasteEnd
 	}
 	if tag != "" {
 		text = tag + " " + text
@@ -463,6 +480,13 @@ func (c *Control) Send(ctx context.Context, server, block string, provider Provi
 	if provider == Codex {
 		if err := c.sleep(ctx, codexEnterDelay); err != nil {
 			return err
+		}
+		screen, err := c.rex.Screen(ctx, server, block)
+		if err != nil {
+			return err
+		}
+		if !inputHolds(screen, text) {
+			return ErrInputEdited
 		}
 	}
 	return c.rex.SendKey(ctx, server, block, "enter")
