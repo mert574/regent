@@ -16,7 +16,8 @@
 //
 // Only the providers of a host are required. The values above are the
 // defaults of the other keys, and a host has no server and no note by default.
-// The key handbook is not in the example. See Config.Handbook.
+// The key handbook and the table orchestrator are not in the example. See
+// Config.Handbook and Orchestrator.
 package config
 
 import (
@@ -80,6 +81,28 @@ type Config struct {
 	Handbook string `toml:"handbook"`
 	// Hosts maps the name of each host to its settings.
 	Hosts map[string]Host `toml:"hosts"`
+	// Orchestrator holds the settings of the orchestrator chat.
+	Orchestrator Orchestrator `toml:"orchestrator"`
+}
+
+// Orchestrator is the [orchestrator] table. It says where and how
+// "regent orchestrator" starts the chat with the user.
+type Orchestrator struct {
+	// Host is the host the chat runs on. By default it is the one host with
+	// no server, which is the machine regent runs on.
+	Host string `toml:"host"`
+	// Provider is the CLI of the chat. It has no default, and the
+	// orchestrator command needs it.
+	Provider string `toml:"provider"`
+	// Folder is the working folder of the chat. It is "~" by default. On a
+	// host with no server a leading "~" is already replaced by the home
+	// folder. A host with a server needs an absolute path.
+	Folder string `toml:"folder"`
+	// Model is the model of the chat. Empty means the default of the CLI.
+	Model string `toml:"model"`
+	// Prompt is the name of a prompt that goes after the role text of the
+	// chat, for notes of your own. Empty means none.
+	Prompt string `toml:"prompt"`
 }
 
 // DefaultPath returns the config file regent reads when no path is given.
@@ -153,7 +176,48 @@ func Load(path string) (*Config, error) {
 		h.Name = name
 		cfg.Hosts[name] = h
 	}
+	if md.IsDefined("orchestrator") {
+		if err := cfg.checkOrchestrator(); err != nil {
+			return nil, fmt.Errorf("%s: orchestrator: %w", path, err)
+		}
+	}
 	return &cfg, nil
+}
+
+// checkOrchestrator fills in the defaults of the [orchestrator] table and
+// checks its host, its provider and its folder.
+func (c *Config) checkOrchestrator() error {
+	o := &c.Orchestrator
+	if o.Host == "" {
+		var local []string
+		for _, name := range slices.Sorted(maps.Keys(c.Hosts)) {
+			if c.Hosts[name].Server == "" {
+				local = append(local, name)
+			}
+		}
+		if len(local) != 1 {
+			return fmt.Errorf("no host given and %d hosts have no server, set host", len(local))
+		}
+		o.Host = local[0]
+	}
+	host, err := c.Host(o.Host)
+	if err != nil {
+		return err
+	}
+	if o.Provider != "" && !host.Allows(o.Provider) {
+		return fmt.Errorf("host %q does not allow %q", host.Name, o.Provider)
+	}
+	if o.Folder == "" {
+		o.Folder = "~"
+	}
+	switch {
+	case host.Server == "":
+		// The chat runs on this machine, and Codex wants the real path.
+		o.Folder, err = expandHome(o.Folder)
+	case !strings.HasPrefix(o.Folder, "/"):
+		err = fmt.Errorf("folder %q must be an absolute path, because host %q has a server", o.Folder, host.Name)
+	}
+	return err
 }
 
 // Host returns the host with the given name. The error for an unknown name

@@ -378,18 +378,17 @@ func TestStartFromASession(t *testing.T) {
 	}
 }
 
-func TestStartMainHasNoRoleText(t *testing.T) {
+func TestStartMain(t *testing.T) {
 	e := newEnv(t)
 	e.fake.ready = session.Status{State: session.StateIdle}
 
-	e.mustRun("start", "--host", "work", "--provider", "claude", "--folder", "/src/app", "--kind", "main", "plan", "the week")
-	e.mustRun("start", "--host", "work", "--provider", "claude", "--folder", "/src/app", "--kind", "main")
+	out := e.mustRun("start", "--host", "work", "--provider", "claude", "--folder", "/src/app", "--kind", "main", "plan", "the week")
 
-	if got := e.fake.createReqs[0].Prompt; got != "[main] plan the week" {
-		t.Errorf("prompt = %q", got)
-	}
-	if got := e.fake.createReqs[1].Prompt; got != "" {
-		t.Errorf("prompt with no brief = %q, want none", got)
+	id := strings.Fields(out)[0]
+	prompt := e.fake.createReqs[0].Prompt
+	if !strings.HasPrefix(prompt, "[main] You are a session started by regent.") ||
+		!strings.Contains(prompt, "Your id is "+id+" and your kind is main.") || !strings.HasSuffix(prompt, "\n\nplan the week") {
+		t.Errorf("prompt = %q", prompt)
 	}
 }
 
@@ -417,7 +416,7 @@ func TestStartWithAHandbook(t *testing.T) {
 	if got := start("worker"); !strings.HasPrefix(got, want) {
 		t.Errorf("worker prompt = %q", got)
 	}
-	if got := start("main"); got != "[main] fix the parser" {
+	if got := start("main"); !strings.HasPrefix(got, want) {
 		t.Errorf("main prompt = %q", got)
 	}
 }

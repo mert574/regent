@@ -11,6 +11,7 @@ Messages:
 How to report and how to ask:
 - When a piece of work is finished, end the last message of your turn with a line that starts with "DONE:". Say what you did, what you checked and what is still open.
 - When you need an answer, end with a line that starts with "QUESTION:" and one short question. Then stop and wait. Do not open a question dialog.
+- Ask the session you report to first. `regent notify TEXT` reaches the user directly. Its text is Markdown and `--option TEXT` adds a button, with flags before the text.
 
 Workers:
 - You can give parts of the task to worker sessions. `regent hosts` lists the machines, what each one is for and how many sessions it has.

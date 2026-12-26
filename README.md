@@ -14,7 +14,7 @@ This stops mistakes. It does not stop a session that tries, because every call w
 
 A fourth tag, `[user]`, is for a text you send through a channel like a chat app while you are away. No flag or secret of the `regent` command can produce it. Only code inside the program can. `regent bridge` does it for what you write in Telegram.
 
-**Role text.** A new lead or worker gets a short text in front of its brief. It says who the session is, who it reports to and how to read the tags. It tells the session to end a report with a line that starts with `DONE:` and to ask with a line that starts with `QUESTION:`. A lead also learns how to start and read workers. The texts are in [cmd/regent/roles](cmd/regent/roles). With `handbook` set in the config, a line in front of the role text tells the session to read that folder first. A session of kind main gets no role text and no such line.
+**Role text.** A new session gets a short text in front of its brief. It says who the session is, who it reports to and how to read the tags. It tells a lead or worker to end a report with a line that starts with `DONE:` and to ask with a line that starts with `QUESTION:`. A lead also learns how to start and read workers. Main learns how to pick a host, start one lead per task, answer the questions of its leads and ask you. The texts are in [cmd/regent/roles](cmd/regent/roles). With `handbook` set in the config, a line in front of the role text tells the session to read that folder first.
 
 **Parents and caps.** The session that runs `start` becomes the parent of the new session. Main can start any kind. A lead or a worker can start only a worker. A host takes at most `max_sessions` live sessions and a session has at most `max_children` live children. Live means every state but `stopped` and `gone`. regent counts before it starts the session, so starts that come in at the same moment can pass a cap together.
 
@@ -109,6 +109,19 @@ note      = "personal projects"
 `server` is the value regent passes to `rex -S`. Leave it out for the local Rex server. `providers` lists the CLIs that host may run. `note` says what the host is for, so a lead can pick the right one. `max_sessions` is 4 when it is left out.
 
 `handbook` is a folder with your own rules for the sessions. It has no default. When it is set, the first message of a new lead or worker starts with a line that tells it to read that folder before anything else. The session reads the folder on its own machine, so regent passes the value on as written and a `~` is the home folder there. Keep the folder at the same path on every machine.
+
+The `[orchestrator]` table says where `regent orchestrator` starts the chat you talk to.
+
+```toml
+[orchestrator]
+host     = "hub"       # optional, by default the one host with no server
+provider = "codex"     # needed by regent orchestrator
+folder   = "~"         # optional, this is the default
+model    = "opus"      # optional, by default the CLI picks
+prompt   = "routing"   # optional, a named prompt that goes after the role text
+```
+
+The host must allow the provider. On a host with no server a `~` in `folder` is the home folder of the machine regent runs on. A host with a server needs an absolute path. `prompt` names a file in the prompts folder for notes of your own, like where each kind of task goes.
 
 regent reads the file from `--config`, then `$REGENT_CONFIG`, then `$XDG_CONFIG_HOME/regent/config.toml`, then `~/.config/regent/config.toml`.
 
@@ -231,6 +244,20 @@ Kills the Rex session and sets the record to `stopped`. It takes one or more ids
 ```bash
 regent stop 3fa91c b07
 ```
+
+### orchestrator
+
+Starts the chat you talk to, a session of kind main, with the settings of the `[orchestrator]` table. When a live session of kind main exists it prints that id and starts nothing. Only main can run it.
+
+```bash
+regent orchestrator
+```
+
+```
+5d02aa idle
+```
+
+The chat gets its own role text. It tells the chat to do no task work, to start one lead per task on the right host and to answer the questions of its leads, or to ask you in its own words.
 
 ### job
 

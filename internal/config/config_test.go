@@ -119,6 +119,51 @@ func TestLoadErrors(t *testing.T) {
 	}
 }
 
+func TestLoadOrchestrator(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	const hosts = `
+[hosts.hub]
+providers = ["codex"]
+
+[hosts.work]
+server    = "https://work.example"
+providers = ["claude"]
+`
+	cfg, err := Load(writeConfig(t, "[orchestrator]\nprovider = \"codex\"\n"+hosts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Orchestrator{Host: "hub", Provider: "codex", Folder: home}); cfg.Orchestrator != want {
+		t.Errorf("defaults = %+v, want %+v", cfg.Orchestrator, want)
+	}
+
+	body := "[orchestrator]\nhost = \"work\"\nprovider = \"claude\"\nfolder = \"/home/me\"\nmodel = \"opus\"\nprompt = \"routing\"\n" + hosts
+	if cfg, err = Load(writeConfig(t, body)); err != nil {
+		t.Fatal(err)
+	}
+	if want := (Orchestrator{Host: "work", Provider: "claude", Folder: "/home/me", Model: "opus", Prompt: "routing"}); cfg.Orchestrator != want {
+		t.Errorf("orchestrator = %+v, want %+v", cfg.Orchestrator, want)
+	}
+
+	// A file with no table has no orchestrator and needs no local host.
+	if cfg, err = Load(writeConfig(t, "[hosts.work]\nserver = \"x\"\nproviders = [\"claude\"]")); err != nil || cfg.Orchestrator != (Orchestrator{}) {
+		t.Errorf("no table: %+v, %v", cfg.Orchestrator, err)
+	}
+
+	for _, tt := range []struct{ body, want string }{
+		{"[orchestrator]\nhost = \"nas\"\n" + hosts, `unknown host "nas"`},
+		{"[orchestrator]\nprovider = \"claude\"\n" + hosts, `host "hub" does not allow "claude"`},
+		{"[orchestrator]\nhost = \"work\"\n" + hosts, `folder "~" must be an absolute path`},
+		{"[orchestrator]\n[hosts.work]\nserver = \"x\"\nproviders = [\"claude\"]", "0 hosts have no server"},
+		{"[orchestrator]\nshell = \"zsh\"\n" + hosts, "unknown key orchestrator.shell"},
+	} {
+		if _, err := Load(writeConfig(t, tt.body)); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%q: error %v, want %q", tt.body, err, tt.want)
+		}
+	}
+}
+
 func TestHostUnknownNamesTheHosts(t *testing.T) {
 	cfg, err := Load(writeConfig(t, "[hosts.work]\nproviders = [\"claude\"]\n[hosts.personal]\nproviders = [\"codex\"]"))
 	if err != nil {

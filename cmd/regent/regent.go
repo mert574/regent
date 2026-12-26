@@ -34,6 +34,7 @@ Usage:
   regent stop ID...
   regent notify [--session ID] [--option TEXT]... TEXT...
   regent bridge
+  regent orchestrator
   regent job add --cron SPEC [--host H] --provider claude|codex --folder DIR --prompt NAME JOB
   regent job ls
   regent job rm JOB...
@@ -50,6 +51,10 @@ text into the session.
 A call from inside a session that regent started comes from that session.
 Any other call comes from main. A lead or a worker can start only a worker,
 and only on a model without "fable" in its name.
+
+orchestrator starts the chat you talk to, a session of kind main, with the
+[orchestrator] table of the config. When one is live it prints its id.
+Only main can run it.
 
 A job starts a session with a named prompt at the times of its cron spec.
 SPEC has the five cron fields in local time. It can also be a word like
@@ -178,7 +183,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	}
 	name, args := args[0], args[1:]
 	switch name {
-	case "start", "ls", "hosts", "read", "send", "stop", "notify", "bridge":
+	case "start", "ls", "hosts", "read", "send", "stop", "notify", "bridge", "orchestrator":
 	case "job":
 		if len(args) == 0 || !slices.Contains([]string{"add", "ls", "rm", "run", "tick"}, args[0]) {
 			fmt.Fprintf(stderr, "regent: job needs add, ls, rm, run or tick\n\n%s", usage)
@@ -325,6 +330,8 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		return a.notify(ctx, ch, notifySession, strings.Join(fs.Args(), " "), options)
 	case "stop":
 		return a.stop(ctx, fs.Args())
+	case "orchestrator":
+		return a.orchestrator(ctx)
 	case "job add":
 		return a.jobAdd(ctx, registry.Job{
 			Name:     fs.Arg(0),
@@ -403,7 +410,7 @@ type startOptions struct {
 // When the stop fails too, the state stays as it is.
 //
 // The first message of the session is the tag of the sender, the role text
-// for the kind and the brief. A session of kind main has no role text.
+// for the kind and the brief.
 //
 // The goal goes in as a /goal command once the CLI is up. When the CLI is not
 // ready for input by then, start sends nothing. For Claude it prints a line
@@ -450,16 +457,13 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	}
 
 	id, token := registry.NewID(), registry.NewToken()
-	message := o.brief
-	if kind != registry.KindMain {
-		role, err := roles.ReadFile("roles/" + string(kind) + ".md")
-		if err != nil {
-			return "", err
-		}
-		message = strings.NewReplacer("{{id}}", id, "{{parent}}", a.from.tag).Replace(string(role)) + "\n" + o.brief
-		if a.cfg.Handbook != "" {
-			message = "Read the handbook in " + a.cfg.Handbook + " before anything else. It has the rules for all your work.\n\n" + message
-		}
+	role, err := roles.ReadFile("roles/" + string(kind) + ".md")
+	if err != nil {
+		return "", err
+	}
+	message := strings.NewReplacer("{{id}}", id, "{{parent}}", a.from.tag).Replace(string(role)) + "\n" + o.brief
+	if a.cfg.Handbook != "" {
+		message = "Read the handbook in " + a.cfg.Handbook + " before anything else. It has the rules for all your work.\n\n" + message
 	}
 	message = strings.TrimSpace(message)
 

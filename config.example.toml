@@ -19,3 +19,11 @@ max_sessions = 4
 server    = "https://personal-mac.example.ts.net"
 providers = ["codex"]
 note      = "personal projects"
+
+# The chat you talk to. "regent orchestrator" starts it.
+# [orchestrator]
+# host     = "hub"       # optional, by default the one host with no server
+# provider = "codex"     # needed by regent orchestrator
+# folder   = "~"         # optional, this is the default
+# model    = "opus"      # optional, by default the CLI picks
+# prompt   = "routing"   # optional, a named prompt that goes after the role text
