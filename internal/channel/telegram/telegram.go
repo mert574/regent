@@ -135,7 +135,7 @@ type Client struct {
 
 // New returns a Client for the bot and the user in cfg. It sends no request.
 func New(cfg Config) *Client {
-	cfg.APIURL = cmp.Or(cfg.APIURL, "https://api.telegram.org")
+	cfg.APIURL = cmp.Or(strings.TrimRight(cfg.APIURL, "/"), "https://api.telegram.org")
 	return &Client{
 		cfg: cfg,
 		httpClient: &http.Client{

@@ -261,8 +261,8 @@ func (a *app) command(ctx context.Context, m channel.Message) (response, error) 
 // that fits on a phone, with the last part of the folder path. A session with
 // no name shows "-" in the Name column. It returns a button that reads each
 // live session and a Refresh button that runs the same ls again. A button
-// shows the name and the state of its session, or the id when there is no
-// name.
+// shows the name, the id and the state of its session, so two sessions with
+// one name still look different.
 func (a *app) lsMarkdown(ctx context.Context, all bool) ([]channel.Action, error) {
 	refresh := channel.Action{Label: "Refresh", Text: "ls"}
 	if all {
@@ -295,7 +295,8 @@ func (a *app) lsMarkdown(ctx context.Context, all bool) ([]channel.Action, error
 		fmt.Fprintf(a.out, "| `%s` | %s | %s | %s | %s | %s | %s |\n", s.ID,
 			cmp.Or(markdownEscaper.Replace(s.Name), "-"), s.Kind, state, s.Host, folder, age(now.Sub(s.UpdatedAt)))
 		if isLive(s.State) {
-			actions = append(actions, channel.Action{Label: cmp.Or(s.Name, s.ID) + " " + state, Text: "read " + s.ID})
+			label := strings.TrimSpace(s.Name + " " + s.ID)
+			actions = append(actions, channel.Action{Label: label + " " + state, Text: "read " + s.ID})
 		}
 	}
 	return append(actions, refresh), nil

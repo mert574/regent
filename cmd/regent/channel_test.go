@@ -311,14 +311,14 @@ func TestBridgeCommands(t *testing.T) {
 	// is typed.
 	wantButtons := []string{
 		// A button label is plain text, so the name is not escaped there.
-		"aaaaaa working=read aaaaaa, fix_login idle=read bbbbbb, cccccc blocked:permission=read cccccc, Refresh=ls",
+		"aaaaaa working=read aaaaaa, fix_login bbbbbb idle=read bbbbbb, cccccc blocked:permission=read cccccc, Refresh=ls",
 		"Read=read bbbbbb, Stop=stop bbbbbb, Sessions=ls",
 		"Read=read cccccc, Stop=stop cccccc, Sessions=ls",
 		"Sessions=ls",
 		"Sessions=ls",
 		"Sessions=ls",
 		// aaaaaa was stopped by now. A stopped session has no button.
-		"fix_login idle=read bbbbbb, cccccc blocked:permission=read cccccc, Refresh=ls -a",
+		"fix_login bbbbbb idle=read bbbbbb, cccccc blocked:permission=read cccccc, Refresh=ls -a",
 		"Read=read bbbbbb, Stop=stop bbbbbb, Sessions=ls",
 	}
 	if !slices.Equal(e.ch.buttons, wantButtons) {
