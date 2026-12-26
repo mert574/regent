@@ -51,9 +51,9 @@ The text of notify is Markdown. Each --option is a button that types its
 text into the session.
 
 A call from inside a session that regent started comes from that session.
-Any other call comes from main. A lead or a worker can start only a worker,
-and only on a model without "fable" in its name. For claude it has to pass
---model.
+Any other call comes from main. A lead, a worker or a job can start only a
+worker, and only on a model without "fable" in its name. For claude it has
+to pass --model.
 
 orchestrator starts the chat you talk to, a session of kind main, with the
 [orchestrator] table of the config. When one is live it prints its id.
@@ -217,7 +217,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		fs.StringVar(&opts.host, "host", "", "host `name` from the config")
 		fs.StringVar(&opts.provider, "provider", "", "claude or codex")
 		fs.StringVar(&opts.folder, "folder", "", "working `dir` on the host")
-		fs.StringVar(&opts.kind, "kind", string(registry.KindWorker), "main, lead or worker")
+		fs.StringVar(&opts.kind, "kind", string(registry.KindWorker), "main, lead, worker or job")
 		fs.StringVar(&opts.goal, "goal", "", "`condition` the session checks before it stops")
 		fs.StringVar(&opts.model, "model", "", "model `name` for the CLI, by default the CLI picks")
 	case "ls":
@@ -306,9 +306,9 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		}
 	}
 	a := &app{cfg: cfg, store: store, ctl: newControl(cfg.Rex), out: stdout, from: senderFor(caller)}
-	// A job session is a lead with no parent, so a lead or a worker that
-	// runs a job would start more than a worker.
-	if strings.HasPrefix(name, "job ") && name != "job ls" && (a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker) {
+	// A job session has no parent, so a child that runs a job would start
+	// more than a worker.
+	if strings.HasPrefix(name, "job ") && name != "job ls" && a.from.kind.StartsOnlyWorkers() {
 		return fmt.Errorf("a %s can run only job ls", a.from.kind)
 	}
 
@@ -417,8 +417,8 @@ type startOptions struct {
 // start becomes the parent. A start by the operator or by fromUser has no
 // parent.
 //
-// A lead or a worker can start only a worker, and never on a model with
-// "fable" in its name. For Claude it has to name the model. Main, the
+// A lead, a worker or a job can start only a worker, and never on a model
+// with "fable" in its name. For Claude it has to name the model. Main, the
 // operator and fromUser can start any kind on any model.
 //
 // The record is saved as soon as Rex has made the session. When the start
@@ -426,7 +426,8 @@ type startOptions struct {
 // When the stop fails too, the state stays as it is.
 //
 // The first message of the session is the tag of the sender, the role text
-// for the kind and the brief.
+// for the kind and the brief. A session of kind job gets only the tag and
+// the brief, so the saved prompt of the job is all it reads.
 //
 // The goal goes in as a /goal command once the CLI is up. When the CLI is not
 // ready for input by then, start sends nothing. For Claude it prints a line
@@ -443,7 +444,7 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	}
 	// A lead that passes --kind main by habit would get a child that sends
 	// as [main].
-	if a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker {
+	if a.from.kind.StartsOnlyWorkers() {
 		switch {
 		case kind != registry.KindWorker:
 			return "", fmt.Errorf("a %s can start only a worker", a.from.kind)
@@ -476,13 +477,16 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	}
 
 	id, token := registry.NewID(), registry.NewToken()
-	role, err := roles.ReadFile("roles/" + string(kind) + ".md")
-	if err != nil {
-		return "", err
-	}
-	message := strings.NewReplacer("{{id}}", id, "{{parent}}", a.from.tag).Replace(string(role)) + "\n" + o.brief
-	if a.cfg.Handbook != "" {
-		message = "Read the handbook in " + a.cfg.Handbook + " before anything else. It has the rules for all your work.\n\n" + message
+	message := o.brief
+	if kind != registry.KindJob {
+		role, err := roles.ReadFile("roles/" + string(kind) + ".md")
+		if err != nil {
+			return "", err
+		}
+		message = strings.NewReplacer("{{id}}", id, "{{parent}}", a.from.tag).Replace(string(role)) + "\n" + message
+		if a.cfg.Handbook != "" {
+			message = "Read the handbook in " + a.cfg.Handbook + " before anything else. It has the rules for all your work.\n\n" + message
+		}
 	}
 	message = strings.TrimSpace(message)
 

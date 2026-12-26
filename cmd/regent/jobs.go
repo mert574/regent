@@ -177,7 +177,7 @@ func (a *app) jobTick(ctx context.Context) error {
 //  4. It claims the job in the registry. A job that another regent process
 //     claimed first is left to that process, so two calls at the same time
 //     start one session.
-//  5. It starts the session through start. The session is a lead that comes
+//  5. It starts the session through start. The session is of kind job. It comes
 //     from main and has no parent, whoever runs the command.
 //  6. It saves the id of the session or the error of the start in the job.
 //
@@ -301,7 +301,7 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 				host:     target,
 				provider: job.Provider,
 				folder:   job.Folder,
-				kind:     string(registry.KindLead),
+				kind:     string(registry.KindJob),
 				brief:    brief,
 			})
 		}

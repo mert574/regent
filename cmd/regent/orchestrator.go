@@ -18,7 +18,7 @@ import (
 //
 // Only main and the operator can run it.
 func (a *app) orchestrator(ctx context.Context) error {
-	if a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker {
+	if a.from.kind.StartsOnlyWorkers() {
 		return fmt.Errorf("a %s can not run orchestrator", a.from.kind)
 	}
 	live, err := a.store.List(ctx, false)

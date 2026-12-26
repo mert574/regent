@@ -26,7 +26,11 @@ const watchEvery = 10 * time.Second
 
 // tagRE matches a sender tag at the start of a text, with the space that
 // follows it.
-var tagRE = regexp.MustCompile(`^\[(main|user|(lead|worker) [0-9a-f]+)\] `)
+var tagRE = regexp.MustCompile(`^\[(main|user|(lead|worker|job) [0-9a-f]+)\] `)
+
+// questionRE matches a line that starts with QUESTION:, the way a session
+// asks for an answer.
+var questionRE = regexp.MustCompile(`(?m)^QUESTION:`)
 
 // watcher is the state of "regent watch" between two ticks. Only the
 // markers in the registry outlive the process.
@@ -78,7 +82,7 @@ func newWatcher(a *app, log io.Writer, open func() (channel.Channel, error)) *wa
 // out. Then it runs a tick at once and one every interval, until ctx is
 // cancelled. Then it returns nil. Only main and the operator can run it.
 func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, open func() (channel.Channel, error)) error {
-	if a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker {
+	if a.from.kind.StartsOnlyWorkers() {
 		return fmt.Errorf("a %s can not run watch", a.from.kind)
 	}
 	w := newWatcher(a, log, open)
@@ -98,12 +102,12 @@ func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, ope
 //  1. It asks Rex for the state of every live session, like ls does.
 //  2. For each session whose state changed since the last tick, or that
 //     reported the same state again, it reads the transcript when the
-//     session is working or done. A message the
-//     user typed there makes the user its driver. A session of kind main
-//     stays with the hub. When the session is done, its last answer waits
-//     to go to its parent. An error or a gone session gets one short line
-//     instead. Nothing waits for a session of kind main, or for one the
-//     user drives.
+//     session is working or done. A message the user typed there makes the
+//     user its driver. A session of kind main stays with the hub. When the
+//     session is done, its last answer waits to go to its parent. An error
+//     or a gone session gets one short line instead. Nothing waits for a
+//     session of kind main, or for one the user drives. For a job session
+//     only an answer with a QUESTION: line waits.
 //  3. It sends the texts that wait, the oldest of each session first. The
 //     parent of a session is the session that started it. When that one is
 //     not live or the user drives it, the parent is the live session of kind
@@ -170,12 +174,12 @@ func (w *watcher) changed(ctx context.Context, s *registry.Session) {
 		}
 		w.userInput(ctx, s, answer.Prompts)
 		if s.State == session.StateDone && answer.Text != "" {
-			w.queue(s, answer.Text, answerMarker(answer))
+			w.queue(ctx, s, answer.Text, answerMarker(answer))
 		}
 	case session.StateError:
-		w.queue(s, fmt.Sprintf("Session %s reported an error. Look at it in Rex.", s.ID), "error")
+		w.queue(ctx, s, fmt.Sprintf("Session %s reported an error. Look at it in Rex.", s.ID), "error")
 	case session.StateGone:
-		w.queue(s, fmt.Sprintf("Session %s is gone. Its Rex block no longer exists.", s.ID), "gone")
+		w.queue(ctx, s, fmt.Sprintf("Session %s is gone. Its Rex block no longer exists.", s.ID), "gone")
 	}
 }
 
@@ -219,10 +223,20 @@ func typedByUser(text string) bool {
 }
 
 // queue makes text wait for the parent of s, unless the marker says it went
-// out already. Nothing waits for main or for a session the user drives.
-func (w *watcher) queue(s *registry.Session, text, marker string) {
+// out already. Nothing waits for main or for a session the user drives. A
+// job session only asks. Its text waits only when it has a QUESTION: line,
+// and any other text gets its marker at once, so nobody reads it again.
+func (w *watcher) queue(ctx context.Context, s *registry.Session, text, marker string) {
 	if s.Kind == registry.KindMain || s.Driver == registry.DriverUser || s.Handled == marker ||
 		slices.ContainsFunc(w.pending[s.ID], func(f *forward) bool { return f.marker == marker }) {
+		return
+	}
+	if s.Kind == registry.KindJob && !questionRE.MatchString(text) {
+		if err := w.a.store.SetHandled(ctx, s.ID, marker); err != nil {
+			w.logf("%v", err)
+			return
+		}
+		s.Handled = marker
 		return
 	}
 	w.pending[s.ID] = append(w.pending[s.ID], &forward{from: *s, text: text, marker: marker})
@@ -425,7 +439,7 @@ func (w *watcher) logf(format string, args ...any) {
 // drive gives a session back to the hub, so regent drives it again. Only
 // main and the operator can run it.
 func (a *app) drive(ctx context.Context, id string) error {
-	if a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker {
+	if a.from.kind.StartsOnlyWorkers() {
 		return fmt.Errorf("a %s can not run drive", a.from.kind)
 	}
 	s, err := a.store.Get(ctx, id)

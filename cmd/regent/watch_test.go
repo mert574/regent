@@ -360,3 +360,27 @@ func TestWatchIsForMain(t *testing.T) {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
 }
+
+// A job session only asks. Its other answers, errors and its end go nowhere,
+// and the watcher does not read them again.
+func TestWatchJobOnlyAsks(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindJob, ""), watched("bbbbbb", registry.KindJob, ""), watched("cccccc", registry.KindJob, ""))
+	e.state("aaaaaa", session.StateDone)
+	e.state("bbbbbb", session.StateDone)
+	e.state("cccccc", session.StateError)
+	e.answer("aaaaaa", "The nightly review found nothing.")
+	e.answer("bbbbbb", "Two tests fail.\nQUESTION: fix them now?")
+	w, _ := e.watcher()
+
+	w.tick(ctx)
+	if len(e.ch.sent) != 1 || e.ch.sent[0] != "[bbbbbb]\n\nTwo tests fail.\nQUESTION: fix them now?" {
+		t.Errorf("channel got %q, want only the question", e.ch.sent)
+	}
+	if got := e.get("aaaaaa").Handled; !strings.HasPrefix(got, "answer:") {
+		t.Errorf("handled = %q, want the marker of the answer", got)
+	}
+	if got := e.get("cccccc").Handled; got != "error" {
+		t.Errorf("handled = %q, want error", got)
+	}
+}

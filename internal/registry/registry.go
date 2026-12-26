@@ -31,7 +31,17 @@ const (
 	KindLead Kind = "lead"
 	// KindWorker does the work and reports to its lead.
 	KindWorker Kind = "worker"
+	// KindJob runs the prompt of a job. It gets no role text, and its
+	// answer goes to the user only when it asks a question.
+	KindJob Kind = "job"
 )
+
+// StartsOnlyWorkers reports whether a session of kind k is held to the
+// limits of a child. Such a session starts only workers, never on a Fable
+// model, and runs no command that is meant for main.
+func (k Kind) StartsOnlyWorkers() bool {
+	return k == KindLead || k == KindWorker || k == KindJob
+}
 
 // Driver says who types into a session.
 type Driver string
@@ -44,13 +54,13 @@ const (
 )
 
 // ParseKind returns the Kind with the name s. It returns an error when s is
-// not "main", "lead" or "worker".
+// not "main", "lead", "worker" or "job".
 func ParseKind(s string) (Kind, error) {
 	switch k := Kind(s); k {
-	case KindMain, KindLead, KindWorker:
+	case KindMain, KindLead, KindWorker, KindJob:
 		return k, nil
 	}
-	return "", fmt.Errorf("unknown kind %q, want main, lead or worker", s)
+	return "", fmt.Errorf("unknown kind %q, want main, lead, worker or job", s)
 }
 
 // Session is the record of one session.

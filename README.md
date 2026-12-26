@@ -14,9 +14,9 @@ This stops mistakes. It does not stop a session that tries, because every call w
 
 A fourth tag, `[user]`, is for a text you send through a channel like a chat app while you are away. No flag or secret of the `regent` command can produce it. Only code inside the program can. `regent bridge` does it for what you write in Telegram.
 
-**Role text.** A new session gets a short text in front of its brief. It says who the session is, who it reports to and how to read the tags. It tells a lead or worker to end a report with a line that starts with `DONE:` and to ask with a line that starts with `QUESTION:`. A lead also learns how to start and read workers. Main learns how to pick a host, start one lead per task, answer the questions of its leads and ask you. The texts are in [cmd/regent/roles](cmd/regent/roles). With `handbook` set in the config, a line in front of the role text tells the session to read that folder first.
+**Role text.** A new session gets a short text in front of its brief. A job session is the one kind that gets none. It says who the session is, who it reports to and how to read the tags. It tells a lead or worker to end a report with a line that starts with `DONE:` and to ask with a line that starts with `QUESTION:`. A lead also learns how to start and read workers. Main learns how to pick a host, start one lead per task, answer the questions of its leads and ask you. The texts are in [cmd/regent/roles](cmd/regent/roles). With `handbook` set in the config, a line in front of the role text tells the session to read that folder first.
 
-**Parents and caps.** The session that runs `start` becomes the parent of the new session. Main can start any kind. A lead or a worker can start only a worker. A host takes at most `max_sessions` live sessions and a session has at most `max_children` live children. Live means every state but `stopped` and `gone`. regent counts before it starts the session, so starts that come in at the same moment can pass a cap together.
+**Parents and caps.** The session that runs `start` becomes the parent of the new session. Main can start any kind, `job` included. A lead, a worker or a job session can start only a worker. A host takes at most `max_sessions` live sessions and a session has at most `max_children` live children. Live means every state but `stopped` and `gone`. regent counts before it starts the session, so starts that come in at the same moment can pass a cap together.
 
 ## Rules for every session
 
@@ -314,7 +314,9 @@ The spec has the five cron fields, which are minute, hour, day of month, month a
 
 The name of a job is one word. Without `--host`, regent picks the host when the job runs. It takes the host that allows the provider and has the fewest live sessions.
 
-Only main can add, remove and run jobs. That is you at a shell or a session of kind `main`. A lead or a worker can run `job ls`. A job session is a `lead` that comes from main and has no parent.
+Only main can add, remove and run jobs. That is you at a shell or a session of kind `main`. A lead, a worker or a job session can run `job ls`.
+
+A job session has the kind `job`. It comes from main and has no parent. It gets no role text and no handbook line, only the tag and the prompt. It has the same limits as a lead or a worker. The watcher passes its answer on only when the answer has a line that starts with `QUESTION:`, and then to main or to you like a lead with no parent. Its other answers, errors and its end go nowhere. Nothing tells a job session about `QUESTION:`, so a prompt that may need to ask you has to say "end with a line that starts with QUESTION: when you need an answer".
 
 `regent job ls` prints the jobs.
 

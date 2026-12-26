@@ -133,18 +133,19 @@ func TestJobAdd(t *testing.T) {
 	}
 }
 
-// Only main adds, removes and runs jobs. A job session is a lead with no
-// parent. A lead or a worker can start only a worker.
+// Only main adds, removes and runs jobs. A job session has no parent, so a
+// lead, a worker or a job that runs a job would start more than a worker.
 func TestJobCommandsAreForMain(t *testing.T) {
 	e := newEnv(t)
 	e.writePrompt("review", "Review the open changes.")
 	e.addJob("sync", "personal", "codex", true)
-	lead, worker := row("aaaaaa", "work", "working"), row("bbbbbb", "work", "working")
+	lead, worker, job := row("aaaaaa", "work", "working"), row("bbbbbb", "work", "working"), row("cccccc", "work", "working")
 	lead.Kind, lead.Token = registry.KindLead, "the-token-of-the-lead"
 	worker.Token = "the-token-of-the-worker"
-	e.seed(lead, worker)
+	job.Kind, job.Token = registry.KindJob, "the-token-of-the-job"
+	e.seed(lead, worker, job)
 
-	for _, caller := range []registry.Session{lead, worker} {
+	for _, caller := range []registry.Session{lead, worker, job} {
 		e.sender = caller.Token
 		for _, args := range [][]string{
 			{"job", "add", "--cron", "0 3 * * *", "--provider", "codex", "--folder", "/src/app", "--prompt", "review", "more"},
@@ -246,8 +247,8 @@ func TestJobTick(t *testing.T) {
 	if m == nil {
 		t.Fatalf("output = %q", out)
 	}
-	if got := e.get(m[1]); got.Host != "work" || got.Kind != registry.KindLead || got.ParentID != "" || got.Folder != "/src/app" {
-		t.Errorf("session = %+v, want a lead on work with no parent", got)
+	if got := e.get(m[1]); got.Host != "work" || got.Kind != registry.KindJob || got.ParentID != "" || got.Folder != "/src/app" {
+		t.Errorf("session = %+v, want a job on work with no parent", got)
 	}
 	if len(e.fake.createReqs) != 1 {
 		t.Fatalf("%d sessions started, want 1", len(e.fake.createReqs))
@@ -256,9 +257,8 @@ func TestJobTick(t *testing.T) {
 	if req.Server != workServer || req.Provider != session.Claude || req.Folder != "/src/app" {
 		t.Errorf("request = %+v", req)
 	}
-	if !strings.HasPrefix(req.Prompt, "[main] You are") || !strings.Contains(req.Prompt, "your kind is lead") ||
-		!strings.HasSuffix(req.Prompt, "\n\nReview the open changes.\nThen stop.") {
-		t.Errorf("prompt = %q", req.Prompt)
+	if want := "[main] Review the open changes.\nThen stop."; req.Prompt != want {
+		t.Errorf("prompt = %q, want %q", req.Prompt, want)
 	}
 	job := e.job("nightly")
 	if !job.WaitingSince.IsZero() || job.LastResult != m[1] || time.Since(job.LastRun) > time.Minute {
@@ -346,11 +346,11 @@ func TestJobRun(t *testing.T) {
 	if m == nil {
 		t.Fatalf("output = %q", out)
 	}
-	if got := e.get(m[1]); got.ParentID != "" || got.Kind != registry.KindLead || got.Host != "personal" {
-		t.Errorf("session = %+v, want a lead with no parent", got)
+	if got := e.get(m[1]); got.ParentID != "" || got.Kind != registry.KindJob || got.Host != "personal" {
+		t.Errorf("session = %+v, want a job with no parent", got)
 	}
-	if prompt := e.fake.createReqs[0].Prompt; !strings.HasPrefix(prompt, "[main] You are") || !strings.Contains(prompt, "Its messages start with [main].") {
-		t.Errorf("prompt = %q", prompt)
+	if prompt, want := e.fake.createReqs[0].Prompt, "[main] Review the open changes."; prompt != want {
+		t.Errorf("prompt = %q, want %q with no role text", prompt, want)
 	}
 	if got := e.job("sync"); !got.NextRun.Equal(before.NextRun) || got.LastResult != m[1] {
 		t.Errorf("job = %+v, want the same next run and the session id as the result", got)

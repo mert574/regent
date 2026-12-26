@@ -377,13 +377,27 @@ func TestStartFromASession(t *testing.T) {
 		t.Errorf("claude with no model from a lead: exit %d, stderr %q", code, stderr)
 	}
 
+	// A job session has the same limits and sends with its own tag.
+	job := row("cccccc", "work", "working")
+	job.Kind, job.Token = registry.KindJob, "the-token-of-the-job"
+	e.seed(job)
+	e.sender = job.Token
+	_, stderr, code = e.regent("start", "--host", "personal", "--provider", "codex", "--folder", "/src/app", "--kind", "job", "run the tests")
+	if code != 1 || !strings.Contains(stderr, "a job can start only a worker") {
+		t.Errorf("--kind job from a job: exit %d, stderr %q", code, stderr)
+	}
+	e.mustRun("start", "--host", "personal", "--provider", "codex", "--folder", "/src/app", "run the tests")
+	if prompt := e.fake.createReqs[1].Prompt; !strings.HasPrefix(prompt, "[job cccccc] You are") {
+		t.Errorf("prompt from a job = %q", prompt)
+	}
+
 	e.sender = "a-value-no-session-has"
 	_, stderr, code = e.regent("start", "--host", "personal", "--provider", "codex", "--folder", "/src/app", "run the tests")
 	if code != 1 || !strings.Contains(stderr, "REGENT_SENDER: session not found") {
 		t.Errorf("unknown sender: exit %d, stderr %q", code, stderr)
 	}
-	if len(e.fake.createReqs) != 1 {
-		t.Errorf("more than one session was started: %+v", e.fake.createReqs)
+	if len(e.fake.createReqs) != 2 {
+		t.Errorf("want two sessions started: %+v", e.fake.createReqs)
 	}
 }
 
