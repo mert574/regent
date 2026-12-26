@@ -261,7 +261,8 @@ func (w *watcher) queue(ctx context.Context, s *registry.Session, text, marker s
 }
 
 // loadWaiting adds the texts that wait in the registry, with each session as
-// the registry has it now.
+// the registry has it now. It drops the texts of a session the user drives,
+// as userInput does.
 func (w *watcher) loadWaiting(ctx context.Context) error {
 	texts, err := w.a.store.WaitingTexts(ctx)
 	if err != nil {
@@ -271,6 +272,12 @@ func (w *watcher) loadWaiting(ctx context.Context) error {
 		s, err := w.a.store.Get(ctx, t.SessionID)
 		if err != nil {
 			return err
+		}
+		if s.Driver == registry.DriverUser {
+			if err := w.a.store.DropWaitingTexts(ctx, s.ID); err != nil {
+				w.logf("%v", err)
+			}
+			continue
 		}
 		w.pending[s.ID] = append(w.pending[s.ID], &forward{id: t.ID, from: s, text: t.Text, marker: t.Marker})
 	}

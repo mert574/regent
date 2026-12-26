@@ -317,6 +317,46 @@ func TestWatchKeepsWaitingTextsOverARestart(t *testing.T) {
 	}
 }
 
+func TestWatchDropsTextsOfATakeoverOverARestart(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"),
+		watched("cccccc", registry.KindWorker, "aaaaaa"), watched("mmmmmm", registry.KindMain, ""))
+	e.state("aaaaaa", session.StateWorking)
+	e.state("bbbbbb", session.StateDone)
+	e.state("cccccc", session.StateDone)
+	e.state("mmmmmm", session.StateIdle)
+	e.answer("bbbbbb", "DONE: b")
+	e.answer("cccccc", "DONE: c")
+	first, _ := e.watcher()
+	first.tick(ctx)
+
+	// The user took over b and its parent, and the old watcher stopped before
+	// it dropped the texts of b.
+	st := e.store()
+	for _, id := range []string{"aaaaaa", "bbbbbb"} {
+		if err := st.SetDriver(ctx, id, registry.DriverUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second, _ := e.watcher()
+	if err := second.loadWaiting(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second.markOld(ctx)
+	e.state("aaaaaa", session.StateIdle)
+	for range 3 {
+		second.tick(ctx)
+	}
+
+	if len(e.fake.sent) != 1 || e.fake.sent[0].block != "block:mmmmmm" ||
+		!strings.HasPrefix(e.fake.sent[0].text, "DONE: c\n\n") {
+		t.Errorf("sent %+v, want only the answer of c, to main", e.fake.sent)
+	}
+	if left, err := st.WaitingTexts(ctx); err != nil || len(left) != 0 {
+		t.Errorf("still waiting %+v, %v", left, err)
+	}
+}
+
 func TestWatchDeliveryOrder(t *testing.T) {
 	e := newEnv(t)
 	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"), watched("cccccc", registry.KindWorker, "aaaaaa"))
