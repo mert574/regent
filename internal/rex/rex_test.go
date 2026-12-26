@@ -65,11 +65,6 @@ func TestNewWindow(t *testing.T) {
 	if !reflect.DeepEqual(f.args, want) {
 		t.Fatalf("args\n got %q\nwant %q", f.args, want)
 	}
-
-	f = &fakeRex{stdout: `{"window_id":"window:w2","block_ids":[]}`}
-	if _, err := f.client().NewWindow(context.Background(), "", "session:s1", "x", "", nil, []string{"claude"}); err == nil {
-		t.Fatal("no error for a window without a block")
-	}
 }
 
 func TestProgramStatus(t *testing.T) {

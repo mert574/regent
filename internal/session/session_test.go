@@ -304,7 +304,7 @@ func TestCreateWithAModel(t *testing.T) {
 	if _, err := f.control().Create(context.Background(), StartRequest{UniqueLabel: "l", Folder: "/src/app", Provider: Codex, Model: "gpt-5", Prompt: "say hi"}); err != nil {
 		t.Fatal(err)
 	}
-	wantCall(t, f.calls[1], "new", "l", "-c", "/src/app", "--json", "--",
+	wantCall(t, f.calls[2], "new", "l", "-c", "/src/app", "--json", "--",
 		"codex", "-c", `projects={"/src/app"={trust_level="trusted"}}`, "-c", "check_for_update_on_startup=false", "-m", "gpt-5", "say hi")
 }
 
@@ -321,9 +321,7 @@ func TestCreateRefusesBadInput(t *testing.T) {
 	for _, req := range []StartRequest{
 		{UniqueLabel: "l", Provider: Claude, Prompt: "--help me"},
 		{UniqueLabel: "l", Provider: Codex, Prompt: "logout"},
-		{UniqueLabel: "l", Provider: "gemini", Prompt: "say hi"},
-		{Label: "l", Provider: Claude, Prompt: "say hi"},
-	} {
+		{UniqueLabel: "l", Provider: "gemini", Prompt: "say hi"}} {
 		f := &fakeRex{}
 		if _, err := f.control().Create(context.Background(), req); err == nil {
 			t.Fatalf("%+v: no error", req)

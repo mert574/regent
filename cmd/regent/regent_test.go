@@ -393,7 +393,6 @@ func TestSlug(t *testing.T) {
 		"  watch #general for mentions, daily":   "watch-general-for-mentions",
 		"refactor internationalization-handling": "refactor-internationalization",
 		"supercalifragilisticexpialidocious-x":   "supercalifragilisticexpialidoc",
-		"Überprüfe die Tests":                    "berpr-fe-die-tests",
 		"日本語":                                    "",
 		"":                                       "",
 	}

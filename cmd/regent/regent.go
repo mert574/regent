@@ -441,21 +441,6 @@ func slug(text string) string {
 	return out
 }
 
-// windowLabel returns the label of the Rex window a session of kind runs in.
-// A worker's window shows its name, because a lead can have several worker
-// tabs. The window of a job shows the job name, which is name.
-func windowLabel(kind registry.Kind, name string) string {
-	switch kind {
-	case registry.KindWorker:
-		return "worker: " + name
-	case registry.KindMain:
-		return "orchestrator"
-	case registry.KindJob:
-		return name
-	}
-	return string(kind)
-}
-
 // start starts a session on a host and prints its id, its state and the
 // startup prompts that were answered. It returns the id. A session that runs
 // start becomes the parent. A start by the operator or by fromUser has no
@@ -561,12 +546,21 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 		Server:      host.Server,
 		UniqueLabel: "regent-" + id,
 		Label:       name,
-		Window:      windowLabel(kind, name),
+		Window:      string(kind),
 		Folder:      o.folder,
 		Provider:    provider,
 		Model:       o.model,
 		Prompt:      prompt,
 		Env:         map[string]string{senderEnv: token},
+	}
+	// A lead can have several worker tabs, so a worker's window shows its name.
+	switch kind {
+	case registry.KindWorker:
+		req.Window = "worker: " + name
+	case registry.KindMain:
+		req.Window = "orchestrator"
+	case registry.KindJob:
+		req.Window = name
 	}
 	if kind == registry.KindWorker && parent != nil {
 		if parent.Host == host.Name {

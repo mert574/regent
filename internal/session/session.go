@@ -79,13 +79,13 @@ type StartRequest struct {
 	// UniqueLabel is a label that no other Rex session or window on the
 	// server has, like "regent-abc123". The new session or tab has this
 	// label until Rex reports it made it. A failed start then closes what
-	// has this label, so it never touches another session. It is required.
+	// has this label, so it never touches another session.
 	UniqueLabel string
 	// Label is the label the Rex session gets once it runs. It is not used
-	// when the CLI opens as a tab in ParentSession. Empty keeps UniqueLabel.
+	// when the CLI opens as a tab in ParentSession.
 	Label string
 	// Window is the label of the window the CLI runs in. For a tab it is
-	// the label of the tab. Empty leaves the choice to Rex.
+	// the label of the tab.
 	Window string
 	// ParentSession is the id of a Rex session on Server. When it is set,
 	// the CLI opens as a new tab in that session, and the tab does not take
@@ -232,8 +232,6 @@ func New(rexBin string) *Control {
 // then makes one try to close what has req.UniqueLabel.
 func (c *Control) Create(ctx context.Context, req StartRequest) (Created, error) {
 	switch {
-	case req.UniqueLabel == "":
-		return Created{}, errors.New("the start request has no unique label")
 	case strings.HasPrefix(req.Prompt, "-"):
 		return Created{}, errors.New(`prompt must not start with "-", because the CLI would read it as a flag`)
 	case req.Prompt != "" && !strings.ContainsFunc(req.Prompt, unicode.IsSpace):
@@ -275,10 +273,7 @@ func (c *Control) Create(ctx context.Context, req StartRequest) (Created, error)
 	if err != nil {
 		return Created{}, c.cleanUp(ctx, req.Server, err, req.UniqueLabel, "")
 	}
-	var labelErr error
-	if req.Label != "" {
-		labelErr = c.rex.RenameSession(ctx, req.Server, created.ID, req.Label)
-	}
+	labelErr := c.rex.RenameSession(ctx, req.Server, created.ID, req.Label)
 	return Created{RexSession: created.ID, RexBlock: created.Block, CLISessionID: cliSessionID, LabelErr: labelErr}, nil
 }
 
@@ -292,10 +287,7 @@ func (c *Control) createTab(ctx context.Context, req StartRequest, command []str
 	if err != nil {
 		return Created{}, c.cleanUp(ctx, req.Server, err, req.ParentSession, req.UniqueLabel)
 	}
-	var labelErr error
-	if req.Window != "" {
-		labelErr = c.rex.RenameWindow(ctx, req.Server, tab.ID, tab.Window, req.Window)
-	}
+	labelErr := c.rex.RenameWindow(ctx, req.Server, tab.ID, tab.Window, req.Window)
 	return Created{RexSession: tab.ID, RexWindow: tab.Window, RexBlock: tab.Block, LabelErr: labelErr}, nil
 }
 
