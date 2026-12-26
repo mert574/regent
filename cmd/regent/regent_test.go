@@ -269,7 +269,7 @@ func TestStart(t *testing.T) {
 	e.fake.ready = session.Status{State: session.StateWorking}
 	e.fake.actions = []string{"trusted the folder"}
 
-	out := e.mustRun("start", "--host", "work", "--provider", "claude", "--folder", "/src/app", "fix", "the bug")
+	out := e.mustRun("start", "--host", "work", "--provider", "claude", "--folder", "/src/app", "--model", "fable", "fix", "the bug")
 
 	m := regexp.MustCompile(`^([0-9a-f]{6}) working\n  trusted the folder\n$`).FindStringSubmatch(out)
 	if m == nil {
@@ -283,6 +283,7 @@ func TestStart(t *testing.T) {
 		Host:         "work",
 		Folder:       "/src/app",
 		Provider:     "claude",
+		Model:        "fable",
 		RexSession:   "session:1",
 		RexBlock:     "block:1",
 		CLISessionID: "0b8e5c0e-1111-4222-8333-444455556666",
@@ -298,7 +299,7 @@ func TestStart(t *testing.T) {
 	}
 
 	req := e.fake.createReqs[0]
-	if req.Server != workServer || req.Label != "regent-"+id || req.Folder != "/src/app" || req.Provider != session.Claude {
+	if req.Server != workServer || req.Label != "regent-"+id || req.Folder != "/src/app" || req.Provider != session.Claude || req.Model != "fable" {
 		t.Errorf("request = %+v", req)
 	}
 	if len(got.Token) != 32 || len(req.Env) != 1 || req.Env["REGENT_SENDER"] != got.Token {
@@ -361,8 +362,14 @@ func TestStartFromASession(t *testing.T) {
 		}
 	}
 
+	// Only main may start a session on Fable.
+	_, stderr, code := e.regent("start", "--host", "work", "--provider", "claude", "--folder", "/src/app", "--model", "Claude-FABLE-5", "run the tests")
+	if code != 1 || !strings.Contains(stderr, "a lead can not start a session on Claude-FABLE-5") {
+		t.Errorf("fable from a lead: exit %d, stderr %q", code, stderr)
+	}
+
 	e.sender = "a-value-no-session-has"
-	_, stderr, code := e.regent("start", "--host", "personal", "--provider", "codex", "--folder", "/src/app", "run the tests")
+	_, stderr, code = e.regent("start", "--host", "personal", "--provider", "codex", "--folder", "/src/app", "run the tests")
 	if code != 1 || !strings.Contains(stderr, "REGENT_SENDER: session not found") {
 		t.Errorf("unknown sender: exit %d, stderr %q", code, stderr)
 	}

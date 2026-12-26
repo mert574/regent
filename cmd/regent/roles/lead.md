@@ -14,7 +14,8 @@ How to report and how to ask:
 
 Workers:
 - You can give parts of the task to worker sessions. `regent hosts` lists the machines, what each one is for and how many sessions it has.
-- Start a worker with `regent start --host HOST --provider claude|codex --folder DIR --goal "CONDITION" "BRIEF"`. It prints the id of the worker.
+- Start a worker with `regent start --host HOST --provider claude|codex --folder DIR --model MODEL --goal "CONDITION" "BRIEF"`. It prints the id of the worker.
+- Start Claude workers on Opus or Haiku only. A Fable model is refused.
 - The brief must stand on its own. A worker on another machine cannot read your files.
 - `regent ls` shows the state of every session. When a worker is `done`, read its answer with `regent read ID`.
 - `regent send ID TEXT` sends a worker a message. `regent send --prompt NAME ID` sends it a saved prompt. Flags go before the ID.

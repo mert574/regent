@@ -2,7 +2,7 @@
 //
 // Usage:
 //
-//	regent start --host H --provider claude|codex --folder DIR [--kind worker] [--goal COND] BRIEF...
+//	regent start --host H --provider claude|codex --folder DIR [--kind worker] [--goal COND] [--model NAME] BRIEF...
 //	regent ls [-a]
 //	regent hosts
 //	regent read ID

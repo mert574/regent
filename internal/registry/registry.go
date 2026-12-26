@@ -63,6 +63,9 @@ type Session struct {
 	Folder string
 	// Provider is the CLI that runs in the session, "claude" or "codex".
 	Provider string
+	// Model is the model the session was started with. It is empty for the
+	// default model of the CLI.
+	Model string
 	// RexSession is the id Rex gave the session.
 	RexSession string
 	// RexBlock is the id of the terminal block the CLI runs in.
@@ -116,14 +119,19 @@ CREATE TABLE IF NOT EXISTS sessions (
 	driver         TEXT NOT NULL,
 	created_at     TEXT NOT NULL,
 	updated_at     TEXT NOT NULL,
-	token          TEXT NOT NULL DEFAULT ''
+	token          TEXT NOT NULL DEFAULT '',
+	model          TEXT NOT NULL DEFAULT ''
 )`
 
-// addToken brings a file from before tokens existed up to the schema.
-const addToken = `ALTER TABLE sessions ADD COLUMN token TEXT NOT NULL DEFAULT ''`
+// addedColumns are the columns of the sessions table that came after its
+// first version. Open adds each one that a file does not have yet.
+var addedColumns = []struct{ name, definition string }{
+	{"token", "TEXT NOT NULL DEFAULT ''"},
+	{"model", "TEXT NOT NULL DEFAULT ''"},
+}
 
 const columns = `id, host, folder, provider, rex_session, rex_block, cli_session_id,
-	state, blocked_kind, kind, parent_id, driver, created_at, updated_at, token`
+	state, blocked_kind, kind, parent_id, driver, created_at, updated_at, token, model`
 
 // timeLayout is UTC with a fixed width, so the saved text sorts by time.
 const timeLayout = "2006-01-02T15:04:05.000Z"
@@ -163,12 +171,14 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	_, err = db.Exec(schema)
-	var hasToken bool
-	if err == nil {
-		err = db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'token')`).Scan(&hasToken)
-	}
-	if err == nil && !hasToken {
-		_, err = db.Exec(addToken)
+	for _, c := range addedColumns {
+		var has bool
+		if err == nil {
+			err = db.QueryRow(`SELECT EXISTS (SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?)`, c.name).Scan(&has)
+		}
+		if err == nil && !has {
+			_, err = db.Exec(`ALTER TABLE sessions ADD COLUMN ` + c.name + ` ` + c.definition)
+		}
 	}
 	if err == nil {
 		_, err = db.Exec(jobsSchema)
@@ -194,9 +204,9 @@ func (s *Store) Close() error {
 func (s *Store) Create(ctx context.Context, sess Session) error {
 	now := s.now().UTC().Format(timeLayout)
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`,
+		`INSERT INTO sessions (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?)`,
 		sess.ID, sess.Host, sess.Folder, sess.Provider, sess.RexSession, sess.RexBlock, sess.CLISessionID,
-		sess.State, sess.BlockedKind, string(sess.Kind), sess.ParentID, string(sess.Driver), now, now, sess.Token)
+		sess.State, sess.BlockedKind, string(sess.Kind), sess.ParentID, string(sess.Driver), now, now, sess.Token, sess.Model)
 	if err != nil {
 		return fmt.Errorf("create session %s: %w", sess.ID, err)
 	}
@@ -281,7 +291,7 @@ func (s *Store) query(ctx context.Context, tail string, args ...any) ([]Session,
 		var parent sql.NullString
 		var created, updated string
 		err := rows.Scan(&sess.ID, &sess.Host, &sess.Folder, &sess.Provider, &sess.RexSession, &sess.RexBlock,
-			&sess.CLISessionID, &sess.State, &sess.BlockedKind, &sess.Kind, &parent, &sess.Driver, &created, &updated, &sess.Token)
+			&sess.CLISessionID, &sess.State, &sess.BlockedKind, &sess.Kind, &parent, &sess.Driver, &created, &updated, &sess.Token, &sess.Model)
 		if err != nil {
 			return nil, err
 		}

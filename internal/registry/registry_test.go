@@ -72,6 +72,7 @@ func TestCreateAndGet(t *testing.T) {
 	want.BlockedKind = "permission"
 	want.ParentID = "aaaaaa"
 	want.Driver = DriverUser
+	want.Model = "opus"
 	// Create must ignore the times it is given.
 	want.CreatedAt = time.Unix(1, 0)
 	mustCreate(t, st, want)
@@ -130,8 +131,8 @@ func TestSetCLISessionID(t *testing.T) {
 	}
 }
 
-// A file from before tokens existed has no token column.
-func TestOpenAFileWithoutTokens(t *testing.T) {
+// A file of the first version has none of the added columns.
+func TestOpenAFileOfTheFirstVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "regent.db")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -157,7 +158,7 @@ func TestOpenAFileWithoutTokens(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := st.Get(ctx, "abc123"); err != nil || got.State != "working" || got.Token != "" {
+		if got, err := st.Get(ctx, "abc123"); err != nil || got.State != "working" || got.Token != "" || got.Model != "" {
 			t.Errorf("old row = %+v, %v", got, err)
 		}
 		st.Close()
@@ -171,9 +172,10 @@ func TestOpenAFileWithoutTokens(t *testing.T) {
 	child := sample("def456")
 	child.ParentID = "abc123"
 	child.Token = NewToken()
+	child.Model = "haiku"
 	mustCreate(t, st, child)
-	if got, err := st.ByToken(ctx, child.Token); err != nil || got.ID != "def456" {
-		t.Errorf("ByToken = %q, %v, want def456", got.ID, err)
+	if got, err := st.ByToken(ctx, child.Token); err != nil || got.ID != "def456" || got.Model != "haiku" {
+		t.Errorf("ByToken = %q %q, %v, want def456 haiku", got.ID, got.Model, err)
 	}
 }
 

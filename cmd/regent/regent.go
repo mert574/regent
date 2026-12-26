@@ -26,7 +26,7 @@ import (
 const usage = `regent starts and steers AI coding sessions through Rex.
 
 Usage:
-  regent start --host H --provider claude|codex --folder DIR [--kind worker] [--goal COND] BRIEF...
+  regent start --host H --provider claude|codex --folder DIR [--kind worker] [--goal COND] [--model NAME] BRIEF...
   regent ls [-a]
   regent hosts
   regent read ID
@@ -48,7 +48,8 @@ The text of notify is Markdown. Each --option is a button that types its
 text into the session.
 
 A call from inside a session that regent started comes from that session.
-Any other call comes from main. A lead or a worker can start only a worker.
+Any other call comes from main. A lead or a worker can start only a worker,
+and only on a model without "fable" in its name.
 
 A job starts a session with a named prompt at the times of its cron spec.
 SPEC has the five cron fields in local time. It can also be a word like
@@ -207,6 +208,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		fs.StringVar(&opts.folder, "folder", "", "working `dir` on the host")
 		fs.StringVar(&opts.kind, "kind", string(registry.KindWorker), "main, lead or worker")
 		fs.StringVar(&opts.goal, "goal", "", "`condition` the session checks before it stops")
+		fs.StringVar(&opts.model, "model", "", "model `name` for the CLI, by default the CLI picks")
 	case "ls":
 		fs.BoolVar(&all, "a", false, "show stopped and gone sessions too")
 	case "send":
@@ -384,7 +386,7 @@ func isNotifyFlag(word string) bool {
 
 // startOptions are the flags of start and the brief that follows them.
 type startOptions struct {
-	host, provider, folder, kind, goal, brief string
+	host, provider, folder, kind, goal, model, brief string
 }
 
 // start starts a session on a host and prints its id, its state and the
@@ -392,8 +394,9 @@ type startOptions struct {
 // start becomes the parent. A start by the operator or by fromUser has no
 // parent.
 //
-// A lead or a worker can start only a worker. Main, the operator and fromUser
-// can start any kind.
+// A lead or a worker can start only a worker, and never on a model with
+// "fable" in its name. Main, the operator and fromUser can start any kind on
+// any model.
 //
 // The record is saved as soon as Rex has made the session. When the start
 // fails after that, start stops the Rex session and saves the state "stopped".
@@ -417,8 +420,13 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	}
 	// A lead that passes --kind main by habit would get a child that sends
 	// as [main].
-	if (a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker) && kind != registry.KindWorker {
-		return "", fmt.Errorf("a %s can start only a worker", a.from.kind)
+	if a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker {
+		switch {
+		case kind != registry.KindWorker:
+			return "", fmt.Errorf("a %s can start only a worker", a.from.kind)
+		case strings.Contains(strings.ToLower(o.model), "fable"):
+			return "", fmt.Errorf("a %s can not start a session on %s, only main can", a.from.kind, o.model)
+		}
 	}
 
 	live, err := a.store.List(ctx, false)
@@ -470,6 +478,7 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 		Label:    "regent-" + id,
 		Folder:   o.folder,
 		Provider: provider,
+		Model:    o.model,
 		Prompt:   prompt,
 		Env:      map[string]string{senderEnv: token},
 	})
@@ -489,6 +498,7 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 		Host:         host.Name,
 		Folder:       o.folder,
 		Provider:     string(provider),
+		Model:        o.model,
 		RexSession:   created.RexSession,
 		RexBlock:     created.RexBlock,
 		CLISessionID: created.CLISessionID,

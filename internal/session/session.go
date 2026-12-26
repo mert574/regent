@@ -78,6 +78,9 @@ type StartRequest struct {
 	Folder string
 	// Provider is the CLI to run.
 	Provider Provider
+	// Model is the model the CLI runs, like "opus" for Claude. It goes to
+	// the CLI unchanged. Empty means the default model of the CLI.
+	Model string
 	// Prompt is the first message for the CLI. With an empty Prompt the CLI
 	// starts and waits for input. A Prompt that starts with "-" or has only
 	// one word is refused, because the CLI would read it as a flag or as a
@@ -192,10 +195,16 @@ func (c *Control) Create(ctx context.Context, req StartRequest) (Created, error)
 		cliSessionID = newUUID()
 		// --disallowedTools takes every argument up to the next flag, so it must not be the last flag before the prompt.
 		command = []string{"claude", "--disallowedTools", "AskUserQuestion", "--session-id", cliSessionID}
+		if req.Model != "" {
+			command = append(command, "--model", req.Model)
+		}
 	case Codex:
 		// The folder is a TOML string. Codex still asks when it is not the real path.
 		folder := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(req.Folder)
 		command = []string{"codex", "-c", `projects={"` + folder + `"={trust_level="trusted"}}`, "-c", "check_for_update_on_startup=false"}
+		if req.Model != "" {
+			command = append(command, "-m", req.Model)
+		}
 	default:
 		return Created{}, fmt.Errorf("unknown provider %q, want claude or codex", req.Provider)
 	}

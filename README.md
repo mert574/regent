@@ -154,6 +154,12 @@ regent start --host personal --provider codex --folder /home/me/src/app --goal "
 
 Once the CLI is up, regent sends `/goal all tests pass, or you have asked a question and wait for the answer`. The second half lets a session stop to ask a question. The goal must be one line.
 
+`--model` picks the model of the CLI. regent passes it on as `claude --model NAME` or `codex -m NAME` and saves it with the session. Without it the CLI uses its own default. A lead or a worker can not start a session on a model with `fable` in its name, in any case. Main can.
+
+```bash
+regent start --host work --provider claude --folder /home/me/src/app --kind lead --model opus fix the failing test in the parser
+```
+
 The two CLIs take the command at different times. Claude takes `/goal` in the middle of a turn, so it gets the first message as its launch prompt and the goal after that. Codex takes it only while idle, so it starts with no prompt and gets the goal first, then the first message.
 
 When the CLI still waits at a prompt after the startup wait, regent sends nothing. A Claude session has its first message already, so it keeps running and regent prints a line that says the goal was not set. A Codex session has nothing yet. regent stops it and the start fails with the state in the error.

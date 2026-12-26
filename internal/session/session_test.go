@@ -208,6 +208,22 @@ func TestCreateCodexCommandLine(t *testing.T) {
 	}
 }
 
+func TestCreateWithAModel(t *testing.T) {
+	f := &fakeRex{}
+	got, err := f.control().Create(context.Background(), StartRequest{Label: "l", Folder: "/src/app", Provider: Claude, Model: "opus", Prompt: "say hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCall(t, f.calls[0], "new", "l", "-c", "/src/app", "--json", "--",
+		"claude", "--disallowedTools", "AskUserQuestion", "--session-id", got.CLISessionID, "--model", "opus", "say hi")
+
+	if _, err := f.control().Create(context.Background(), StartRequest{Label: "l", Folder: "/src/app", Provider: Codex, Model: "gpt-5", Prompt: "say hi"}); err != nil {
+		t.Fatal(err)
+	}
+	wantCall(t, f.calls[1], "new", "l", "-c", "/src/app", "--json", "--",
+		"codex", "-c", `projects={"/src/app"={trust_level="trusted"}}`, "-c", "check_for_update_on_startup=false", "-m", "gpt-5", "say hi")
+}
+
 func TestCreateEmptyPromptLeavesTheArgumentOut(t *testing.T) {
 	f := &fakeRex{}
 	if _, err := f.control().Create(context.Background(), StartRequest{Label: "l", Folder: "/src/app", Provider: Codex}); err != nil {
