@@ -104,6 +104,24 @@ func TestLastAnswerFindsTheCodexSession(t *testing.T) {
 	}
 }
 
+// A lead and its worker started in one folder a second apart. The id of the
+// lead is taken, so the worker gets its own transcript.
+func TestLastAnswerSkipsTakenSessions(t *testing.T) {
+	const leadID = "00000000-0000-4000-8000-00000000000a"
+	lead, leadMeta := rollout(leadID, "/work/app", codexStart)
+	worker, workerMeta := rollout(codexID, "/work/app", codexStart.Add(time.Second))
+	f := &fakeRex{remote: map[string]string{lead: leadMeta, worker: workerMeta}}
+	req := ReadRequest{Provider: Codex, Folder: "/work/app", StartedAt: codexStart.Add(2 * time.Second)}
+
+	if got, _ := f.control().LastAnswer(context.Background(), req); got.CLISessionID != leadID {
+		t.Fatalf("with nothing taken got %q, want the older one %q", got.CLISessionID, leadID)
+	}
+	req.Taken = []string{leadID}
+	if got, _ := f.control().LastAnswer(context.Background(), req); got.CLISessionID != codexID {
+		t.Fatalf("got %q, want %q", got.CLISessionID, codexID)
+	}
+}
+
 func TestLastAnswerFindsASessionFromTheMinuteBefore(t *testing.T) {
 	codexNoted := time.Date(2026, 12, 25, 11, 59, 58, 0, time.UTC)
 	name, meta := rollout(codexID, "/work/app", codexNoted)

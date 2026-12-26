@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -721,15 +722,18 @@ func TestHosts(t *testing.T) {
 
 func TestRead(t *testing.T) {
 	e := newEnv(t)
-	e.seed(row("aaaaaa", "personal", "done"))
+	other := row("bbbbbb", "personal", "stopped")
+	other.CLISessionID = "019b5c0e-0000-7222-8333-444455556666"
+	e.seed(row("aaaaaa", "personal", "done"), other)
 	saved := e.get("aaaaaa")
 	e.fake.answer = session.Answer{Text: "all tests pass\n", CLISessionID: "019b5c0e-1111-7222-8333-444455556666"}
 
 	if out := e.mustRun("read", "aaa"); out != "all tests pass\n" {
 		t.Errorf("output = %q", out)
 	}
-	want := session.ReadRequest{Server: personalServer, Provider: session.Codex, Folder: "/src/app", StartedAt: saved.CreatedAt}
-	if got := e.fake.readReqs[0]; got != want {
+	// The first read has to find the session, so it skips the ids of the others.
+	want := session.ReadRequest{Server: personalServer, Provider: session.Codex, Folder: "/src/app", StartedAt: saved.CreatedAt, Taken: []string{other.CLISessionID}}
+	if got := e.fake.readReqs[0]; !reflect.DeepEqual(got, want) {
 		t.Errorf("request = %+v, want %+v", got, want)
 	}
 	if got := e.get("aaaaaa").CLISessionID; got != e.fake.answer.CLISessionID {

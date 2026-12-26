@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,7 +103,8 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 				return Answer{}, err
 			}
 			// Codex notes the real path, so /tmp/app on a Mac reads /private/tmp/app.
-			if req.CLISessionID == "" && (t.startedAt.Before(req.StartedAt.Add(-startSlack)) || !strings.HasSuffix(t.folder, filepath.Clean(req.Folder))) {
+			if req.CLISessionID == "" && (t.startedAt.Before(req.StartedAt.Add(-startSlack)) ||
+				!strings.HasSuffix(t.folder, filepath.Clean(req.Folder)) || slices.Contains(req.Taken, t.id)) {
 				continue
 			}
 			if found == nil || t.startedAt.Before(found.startedAt) {

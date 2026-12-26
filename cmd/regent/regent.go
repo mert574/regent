@@ -691,11 +691,24 @@ func (a *app) read(ctx context.Context, id string) error {
 }
 
 // lastAnswer reads the transcript of s. It saves the session id of the CLI
-// when the read found a new one.
+// when the read found a new one. A read that has to find the session skips
+// the ids that other sessions have.
 func (a *app) lastAnswer(ctx context.Context, s registry.Session) (session.Answer, error) {
 	host, err := a.cfg.Host(s.Host)
 	if err != nil {
 		return session.Answer{}, err
+	}
+	var taken []string
+	if s.CLISessionID == "" {
+		all, err := a.store.List(ctx, true)
+		if err != nil {
+			return session.Answer{}, err
+		}
+		for _, other := range all {
+			if other.ID != s.ID && other.CLISessionID != "" {
+				taken = append(taken, other.CLISessionID)
+			}
+		}
 	}
 	answer, err := a.ctl.LastAnswer(ctx, session.ReadRequest{
 		Server:       host.Server,
@@ -703,6 +716,7 @@ func (a *app) lastAnswer(ctx context.Context, s registry.Session) (session.Answe
 		CLISessionID: s.CLISessionID,
 		Folder:       s.Folder,
 		StartedAt:    s.CreatedAt,
+		Taken:        taken,
 	})
 	if answer.CLISessionID != "" && answer.CLISessionID != s.CLISessionID {
 		if err := a.store.SetCLISessionID(ctx, s.ID, answer.CLISessionID); err != nil {

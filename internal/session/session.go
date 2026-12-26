@@ -118,6 +118,10 @@ type ReadRequest struct {
 	Folder string
 	// StartedAt is the time the session was started.
 	StartedAt time.Time
+	// Taken are the CLI session ids that other sessions already have. A
+	// search by Folder and StartedAt skips their transcripts, so two Codex
+	// sessions that start in one folder at the same time are not mixed up.
+	Taken []string
 }
 
 // Answer is the result of LastAnswer.
