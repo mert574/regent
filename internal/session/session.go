@@ -181,6 +181,10 @@ type Prompt struct {
 // ErrNoAnswer is returned by LastAnswer when the session has no answer yet.
 var ErrNoAnswer = errors.New("session has not answered yet")
 
+// ErrInputBusy is returned by Send when the input line of the CLI holds text
+// or is not on the screen. Send then typed nothing.
+var ErrInputBusy = errors.New("the input line of the session has text or is not on the screen, so nothing was sent")
+
 const (
 	pollInterval    = 500 * time.Millisecond
 	startTimeout    = 30 * time.Second
@@ -423,14 +427,27 @@ func (c *Control) choose(ctx context.Context, server, block string, p startupPro
 // The provider must be the one the session was started with, because Codex
 // needs a short wait before Enter.
 //
-// Send does not look at the state of the session. A message sent to a blocked
-// session goes to the prompt the CLI waits at.
+// Send reads the screen first and types nothing unless the input line of the
+// CLI is empty. Otherwise it returns ErrInputBusy at once, so the text never
+// mixes with a line the user is still typing. The caller can try again later.
+// A screen that shows no input line, like a dialog, is ErrInputBusy too.
+// Between the read and the Enter a key the user types still goes in with the
+// message.
+//
+// Send does not look at the state of the session.
 func (c *Control) Send(ctx context.Context, server, block string, provider Provider, tag, text string) error {
 	switch {
 	case text == "":
 		return errors.New("text is empty")
 	case strings.Contains(text, "\x1b"):
 		return errors.New("text holds an escape character")
+	}
+	screen, err := c.rex.Screen(ctx, server, block)
+	if err != nil {
+		return err
+	}
+	if !inputEmpty(screen) {
+		return ErrInputBusy
 	}
 	// Without bracketed paste a line break submits the text early.
 	if strings.ContainsAny(text, "\r\n") {

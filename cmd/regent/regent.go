@@ -80,6 +80,10 @@ const (
 	// signal too. Those steps save the record of a new session, stop it and
 	// save how the run of a job ended.
 	saveTimeout = 10 * time.Second
+	// inputWait is how long send waits for the user to send or clear a line
+	// that is half typed in the session. It stays under the two minutes an
+	// agent's shell tool waits for a command.
+	inputWait = 90 * time.Second
 	// senderEnv is the variable that holds the token of a session. Codex
 	// hides variables with KEY, SECRET or TOKEN in the name from its shell.
 	senderEnv = "REGENT_SENDER"
@@ -95,6 +99,10 @@ var roles embed.FS
 
 // errUsage means the message is already printed and the exit code is 2.
 var errUsage = errors.New("usage")
+
+// inputRetry is the pause between two looks at the input line of a session.
+// Tests make it shorter.
+var inputRetry = 2 * time.Second
 
 // errHostFull is the error start wraps when the host already has all the
 // live sessions it may have. Check for it with errors.Is. A job whose start
@@ -125,6 +133,10 @@ type app struct {
 	// session works on a copy with from set to main with no id, so the
 	// session has no parent.
 	from sender
+	// inputWait is how long send and start keep trying while the input
+	// line of the session holds text. Zero means one try. The watcher
+	// uses zero and tries again on its next tick.
+	inputWait time.Duration
 }
 
 // sender says who a text comes from.
@@ -307,7 +319,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 			return fmt.Errorf("%s: %w", senderEnv, err)
 		}
 	}
-	a := &app{cfg: cfg, store: store, ctl: newControl(cfg.Rex), out: stdout, from: senderFor(caller)}
+	a := &app{cfg: cfg, store: store, ctl: newControl(cfg.Rex), out: stdout, from: senderFor(caller), inputWait: inputWait}
 	// A job session has no parent, so a child that runs a job would start
 	// more than a worker.
 	if strings.HasPrefix(name, "job ") && name != "job ls" && a.from.kind.StartsOnlyWorkers() {
@@ -609,9 +621,14 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	switch {
 	case err != nil || o.goal == "":
 	case !notReady:
-		err = a.ctl.Send(ctx, host.Server, created.RexBlock, provider, "", "/goal "+o.goal+goalSuffix)
+		// The CLI may not have drawn its input line yet, or may still show the goal.
+		err = a.whenInputEmpty(ctx, func() error {
+			return a.ctl.Send(ctx, host.Server, created.RexBlock, provider, "", "/goal "+o.goal+goalSuffix)
+		})
 		if err == nil && sendLater && message != "" {
-			err = a.ctl.Send(ctx, host.Server, created.RexBlock, provider, a.from.tag, message)
+			err = a.whenInputEmpty(ctx, func() error {
+				return a.ctl.Send(ctx, host.Server, created.RexBlock, provider, a.from.tag, message)
+			})
 		}
 	case sendLater:
 		err = fmt.Errorf("session %s is %s after the wait, so the goal and the first message were not sent",
@@ -798,7 +815,32 @@ func (a *app) lastAnswer(ctx context.Context, s registry.Session) (session.Answe
 //
 // A session the user drives gets nothing from another session. The operator
 // and fromUser are the user, so their text still goes in.
+//
+// While the input line of the session holds text, send tries again for up to
+// a.inputWait and then gives up. Each try checks the session from the start,
+// because it can be blocked or driven by the user by then.
 func (a *app) send(ctx context.Context, id, text string) error {
+	return a.whenInputEmpty(ctx, func() error { return a.sendOnce(ctx, id, text) })
+}
+
+// whenInputEmpty runs try until it returns something other than
+// session.ErrInputBusy or a.inputWait has passed.
+func (a *app) whenInputEmpty(ctx context.Context, try func() error) error {
+	deadline := time.Now().Add(a.inputWait)
+	for {
+		err := try()
+		if !errors.Is(err, session.ErrInputBusy) || !time.Now().Before(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(inputRetry):
+		}
+	}
+}
+
+func (a *app) sendOnce(ctx context.Context, id, text string) error {
 	s, err := a.store.Get(ctx, id)
 	if err != nil {
 		return err

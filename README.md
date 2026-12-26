@@ -230,6 +230,8 @@ A Codex session has no id that regent knows at the start. The first read finds i
 
 Types the tag of the caller and a text into a session and presses Enter. It asks Rex for the state first. A blocked session gets no text, because the Enter would answer the prompt it waits at. Answer that prompt in Rex, then send again.
 
+regent never mixes its text with a line you are typing. Before it types, it reads the screen and checks that the input line of the CLI is empty. A grey or faint hint in an empty line counts as empty. While the line has text, `send` looks again every 2 seconds and after 90 seconds fails with nothing sent. It never clears or sends your half line. A screen with no input line, like a dialog, counts as busy too. The start of a session waits the same way before it sends the goal and the first message.
+
 ```bash
 regent send 3fa91c now run the whole test suite
 ```
@@ -281,7 +283,7 @@ Each look does four things.
 3. When you typed into a session, the session becomes yours. `ls` shows `user` under DRIVER, and the watcher sends it nothing and passes nothing on from it.
 4. It starts the waiting jobs, like `job tick`.
 
-The parent is the session that started it. Without a live one it is the live session of kind main. With no main the answer goes to you through the channel, and a reply goes into the session. A parent you drive is passed over in the same way. A parent that is busy gets the text at a later look, and a parent gets one text per look. A text for main ends with a line that says if you are away. regent saves a marker of every answer it passed on, so nothing goes out twice, also after a restart. When the watcher starts, it marks what every session shows at that moment, so nothing from before goes out.
+The parent is the session that started it. Without a live one it is the live session of kind main. With no main the answer goes to you through the channel, and a reply goes into the session. A parent you drive is passed over in the same way. A parent that is busy gets the text at a later look, and a parent gets one text per look. So does a parent with a half typed line in it, and the text waits until you send or clear that line. A text for main ends with a line that says if you are away. regent saves a marker of every answer it passed on, so nothing goes out twice, also after a restart. When the watcher starts, it marks what every session shows at that moment, so nothing from before goes out.
 
 You typed into a session when a message there has no sender tag. regent reads the transcript of the CLI for that, and only when the state changed. The `/goal` that `start` types is not yours, and neither are tool results, notes of the CLI and command output. In the chat of kind main a message from you counts too, but the chat stays with the hub.
 

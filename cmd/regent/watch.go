@@ -266,7 +266,8 @@ func (w *watcher) deliver(ctx context.Context, live []registry.Session, away boo
 				text += "\n\nThe user is at the computer."
 			}
 			sender := *w.a
-			sender.from, sender.out = senderFor(f.from), io.Discard
+			// A line the user types in the parent holds the text until a later tick.
+			sender.from, sender.out, sender.inputWait = senderFor(f.from), io.Discard, 0
 			busy[parent.ID] = true
 			err = sender.send(ctx, parent.ID, text)
 		case time.Now().Before(f.retryAt):

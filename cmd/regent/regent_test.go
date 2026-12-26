@@ -43,6 +43,8 @@ type fakeControl struct {
 	answer    session.Answer
 	answerErr error
 	answers   map[string]session.Answer // by CLI session id, wins over answer
+	busy      int                       // how many Sends find text in the input line
+	onBusy    func()                    // runs when a Send finds text there
 
 	createReqs []session.StartRequest
 	readReqs   []session.ReadRequest
@@ -87,6 +89,13 @@ func (f *fakeControl) AwaitReady(ctx context.Context, _, _ string) (session.Stat
 }
 
 func (f *fakeControl) Send(_ context.Context, server, block string, p session.Provider, tag, text string) error {
+	if f.busy > 0 {
+		f.busy--
+		if f.onBusy != nil {
+			f.onBusy()
+		}
+		return session.ErrInputBusy
+	}
 	f.sent = append(f.sent, sentText{server, block, p, tag, text})
 	return nil
 }
@@ -1034,6 +1043,43 @@ func TestNoCommandLineSendsAsTheUser(t *testing.T) {
 
 // This is how the code for a channel sends a text of the user. It works on a
 // copy of app with from set to fromUser.
+func TestSendWaitsForAnEmptyInputLine(t *testing.T) {
+	e := newEnv(t)
+	e.seed(row("aaaaaa", "work", "idle"))
+	e.fake.statuses = map[string]session.Status{"block:aaaaaa": {State: session.StateIdle}}
+	cfg, err := config.Load(e.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{cfg: cfg, store: e.store(), ctl: e.fake, out: &bytes.Buffer{}, from: fromUser, inputWait: time.Second}
+	defer func(d time.Duration) { inputRetry = d }(inputRetry)
+	inputRetry = time.Millisecond
+
+	e.fake.busy = 2
+	if err := a.send(ctx, "aaaaaa", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.fake.sent) != 1 || len(e.fake.asked) != 3 {
+		t.Errorf("sent %+v after %d state checks, want one text after three", e.fake.sent, len(e.fake.asked))
+	}
+
+	a.inputWait = 10 * time.Millisecond
+	e.fake.busy = 1000
+	if err := a.send(ctx, "aaaaaa", "hello"); !errors.Is(err, session.ErrInputBusy) || len(e.fake.sent) != 1 {
+		t.Errorf("err = %v, sent %+v, want ErrInputBusy and nothing more", err, e.fake.sent)
+	}
+
+	// A session that is blocked by the next try gets nothing.
+	a.inputWait = time.Second
+	e.fake.busy = 1
+	e.fake.onBusy = func() {
+		e.fake.statuses["block:aaaaaa"] = session.Status{State: session.StateBlocked, BlockedKind: "permission"}
+	}
+	if err := a.send(ctx, "aaaaaa", "hello"); err == nil || !strings.Contains(err.Error(), "blocked") || len(e.fake.sent) != 1 {
+		t.Errorf("err = %v, sent %+v, want the blocked error and nothing more", err, e.fake.sent)
+	}
+}
+
 func TestSendAndStartFromTheUser(t *testing.T) {
 	e := newEnv(t)
 	e.seed(row("bbbbbb", "personal", "idle"))

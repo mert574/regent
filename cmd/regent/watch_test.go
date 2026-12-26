@@ -115,6 +115,27 @@ func TestWatchSendsTheAnswerToTheParent(t *testing.T) {
 	}
 }
 
+func TestWatchKeepsTheAnswerWhileTheParentHasAHalfLine(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"))
+	e.state("aaaaaa", session.StateIdle)
+	e.state("bbbbbb", session.StateDone)
+	e.answer("bbbbbb", "DONE: the tests pass", session.Prompt{Text: "[lead aaaaaa] run the tests", At: time.Now()})
+	e.fake.busy = 1
+	w, _ := e.watcher()
+	// The watcher of the command line has the wait set. Its sends must not use it.
+	w.a.inputWait = time.Hour
+
+	w.tick(ctx)
+	if len(e.fake.sent) != 0 || e.fake.busy != 0 {
+		t.Fatalf("sent %+v, %d busy left, want one try and nothing sent", e.fake.sent, e.fake.busy)
+	}
+	w.tick(ctx)
+	if len(e.fake.sent) != 1 || e.fake.sent[0].text != "DONE: the tests pass" {
+		t.Fatalf("sent %+v, want the answer on the next tick", e.fake.sent)
+	}
+}
+
 func TestWatchSendsToMainOrToTheUser(t *testing.T) {
 	e := newEnv(t)
 	e.appendConfig("[away]\ndevices = [\"laptop\"]\n")

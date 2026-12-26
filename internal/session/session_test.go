@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path"
@@ -70,9 +71,11 @@ func blocked(id, kind string) string {
 
 // fakeRex plays the rex binary. statuses are the program_status outputs and
 // screens are the capture outputs, in order. The last one of each repeats.
+// input is the screen that format returns, claudeEmpty when it is empty.
 type fakeRex struct {
 	statuses    []string
 	screens     []string
+	input       string
 	remote      map[string]string // files on the server for cp, path under the home folder -> content
 	stderr      map[string]string // subcommand -> stderr, the call then fails
 	noSession   bool              // the server has no session until rex new runs
@@ -102,6 +105,14 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 	case "window new":
 		return []byte(windowOut), nil, nil
 	case "block":
+		if slices.Contains(args, "format") {
+			screen := claudeEmpty
+			if f.input != "" {
+				screen = f.input
+			}
+			out, err := json.Marshal(map[string]string{"content": screen})
+			return out, nil, err
+		}
 		i := min(f.statusSeen, len(f.statuses)-1)
 		f.statusSeen++
 		return []byte(f.statuses[i]), nil, nil
@@ -492,11 +503,12 @@ func TestSendTypesTheTagAndTheTextInOneWrite(t *testing.T) {
 		if err := f.control().Send(context.Background(), "hub", "block:b1", Claude, "[lead abc123]", text); err != nil {
 			t.Fatal(err)
 		}
-		if len(f.calls) != 2 {
+		if len(f.calls) != 3 {
 			t.Fatalf("%q: calls = %q", text, f.calls)
 		}
-		wantCall(t, f.calls[0], "-S", "hub", "send", "-b", "block:b1", "--", want)
-		wantCall(t, f.calls[1], "-S", "hub", "send-key", "-b", "block:b1", "enter")
+		wantCall(t, f.calls[0], "-S", "hub", "block", "call", "-b", "block:b1", "format", `{"format":"vt","extra_cursor":true}`)
+		wantCall(t, f.calls[1], "-S", "hub", "send", "-b", "block:b1", "--", want)
+		wantCall(t, f.calls[2], "-S", "hub", "send-key", "-b", "block:b1", "enter")
 		if len(f.sleeps) != 0 {
 			t.Fatalf("slept %v", f.sleeps)
 		}
@@ -509,23 +521,33 @@ func TestSendWithoutATagTypesTheTextAlone(t *testing.T) {
 		if err := f.control().Send(context.Background(), "", "block:b1", Claude, "", text); err != nil {
 			t.Fatal(err)
 		}
-		if len(f.calls) != 2 {
+		if len(f.calls) != 3 {
 			t.Fatalf("calls = %q", f.calls)
 		}
-		wantCall(t, f.calls[0], "send", "-b", "block:b1", "--", text)
-		wantCall(t, f.calls[1], "send-key", "-b", "block:b1", "enter")
+		wantCall(t, f.calls[1], "send", "-b", "block:b1", "--", text)
+		wantCall(t, f.calls[2], "send-key", "-b", "block:b1", "enter")
 	}
 }
 
 func TestSendCodexWaitsBeforeEnter(t *testing.T) {
-	f := &fakeRex{}
+	f := &fakeRex{input: codexEmpty}
 	if err := f.control().Send(context.Background(), "", "block:b1", Codex, "[main]", "hello"); err != nil {
 		t.Fatal(err)
 	}
-	wantCall(t, f.calls[0], "send", "-b", "block:b1", "--", "[main] hello")
-	wantCall(t, f.calls[1], "send-key", "-b", "block:b1", "enter")
+	wantCall(t, f.calls[1], "send", "-b", "block:b1", "--", "[main] hello")
+	wantCall(t, f.calls[2], "send-key", "-b", "block:b1", "enter")
 	if !reflect.DeepEqual(f.sleeps, []time.Duration{2 * time.Second}) {
 		t.Fatalf("sleeps = %v", f.sleeps)
+	}
+}
+
+func TestSendTypesNothingWhileTheInputLineHasText(t *testing.T) {
+	for _, input := range []string{claudeTyped, codexTyped, "no input line\x1b[1;1H\n"} {
+		f := &fakeRex{input: input}
+		err := f.control().Send(context.Background(), "", "block:b1", Claude, "[main]", "hello")
+		if !errors.Is(err, ErrInputBusy) || len(f.calls) != 1 {
+			t.Fatalf("%q: err = %v, calls = %q", input, err, f.calls)
+		}
 	}
 }
 
