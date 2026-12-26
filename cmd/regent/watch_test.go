@@ -312,7 +312,7 @@ func TestWatchKeepsWaitingTextsOverARestart(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if left, err := e.store().Waiting(ctx); err != nil || len(left) != 0 {
+	if left, err := e.store().WaitingTexts(ctx); err != nil || len(left) != 0 {
 		t.Errorf("still waiting %+v, %v", left, err)
 	}
 }

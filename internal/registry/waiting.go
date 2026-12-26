@@ -15,33 +15,35 @@ CREATE TABLE IF NOT EXISTS waiting_texts (
 	marker     TEXT NOT NULL
 )`
 
-// WaitingText is a text that waits to go from a session to its parent.
+// WaitingText is a text that waits to go from a session to its parent,
+// because the parent is busy or the send failed.
 type WaitingText struct {
-	// ID is the number AddWaiting gave the text. A newer text has a higher
-	// number.
+	// ID is the number AddWaitingText gave the text. Of two saved texts, the
+	// newer one has the higher number.
 	ID int64
 	// SessionID is the full id of the session the text comes from.
 	SessionID string
-	Text      string
+	// Text is what the parent gets.
+	Text string
 	// Marker goes into the Handled field of the session once the text went
 	// out.
 	Marker string
 }
 
-// AddWaiting saves a text that waits to go from the session with the given
-// id to its parent and returns its ID. It returns an error when no session
-// has that id.
-func (s *Store) AddWaiting(ctx context.Context, sessionID, text, marker string) (int64, error) {
+// AddWaitingText saves a text that waits to go from the session with the
+// given id to its parent and returns the ID of the text. It returns an error
+// when no session has that id.
+func (s *Store) AddWaitingText(ctx context.Context, sessionID, text, marker string) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO waiting_texts (session_id, text, marker) VALUES (?, ?, ?)`, sessionID, text, marker)
 	if err != nil {
-		return 0, fmt.Errorf("save the text of %s that waits: %w", sessionID, err)
+		return 0, fmt.Errorf("save the waiting text of %s: %w", sessionID, err)
 	}
 	return res.LastInsertId()
 }
 
-// Waiting returns every text that waits, the oldest first.
-func (s *Store) Waiting(ctx context.Context) ([]WaitingText, error) {
+// WaitingTexts returns every text that waits, the oldest first.
+func (s *Store) WaitingTexts(ctx context.Context) ([]WaitingText, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, session_id, text, marker FROM waiting_texts ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -58,10 +60,11 @@ func (s *Store) Waiting(ctx context.Context) ([]WaitingText, error) {
 	return out, rows.Err()
 }
 
-// SentWaiting removes the waiting text with the given ID and saves its
-// marker in the Handled field of its session, both at once. A text that is
-// not saved any more changes nothing.
-func (s *Store) SentWaiting(ctx context.Context, id int64) error {
+// WaitingTextSent records that the waiting text with the given ID went out.
+// It removes the text and saves its marker in the Handled field of its
+// session in one transaction, so the text can not go out twice. An ID that
+// is not saved changes nothing.
+func (s *Store) WaitingTextSent(ctx context.Context, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -79,9 +82,9 @@ func (s *Store) SentWaiting(ctx context.Context, id int64) error {
 	return tx.Commit()
 }
 
-// DropWaiting removes every text that waits to go from the session with the
-// given id.
-func (s *Store) DropWaiting(ctx context.Context, sessionID string) error {
+// DropWaitingTexts removes every text that waits to go from the session with
+// the given id.
+func (s *Store) DropWaitingTexts(ctx context.Context, sessionID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM waiting_texts WHERE session_id = ?`, sessionID)
 	return err
 }

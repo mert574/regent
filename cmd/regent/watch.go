@@ -219,7 +219,7 @@ func (w *watcher) userInput(ctx context.Context, s *registry.Session, prompts []
 		return
 	}
 	s.Driver = registry.DriverUser
-	if err := w.a.store.DropWaiting(ctx, s.ID); err != nil {
+	if err := w.a.store.DropWaitingTexts(ctx, s.ID); err != nil {
 		w.logf("%v", err)
 	}
 	delete(w.pending, s.ID)
@@ -252,7 +252,7 @@ func (w *watcher) queue(ctx context.Context, s *registry.Session, text, marker s
 	}
 	// A gone session is not listed again, so the text waits in memory even
 	// when the registry fails.
-	id, err := w.a.store.AddWaiting(ctx, s.ID, text, marker)
+	id, err := w.a.store.AddWaitingText(ctx, s.ID, text, marker)
 	if err != nil {
 		w.logf("%v", err)
 	}
@@ -262,17 +262,16 @@ func (w *watcher) queue(ctx context.Context, s *registry.Session, text, marker s
 // loadWaiting adds the texts that wait in the registry, with each session as
 // the registry has it now.
 func (w *watcher) loadWaiting(ctx context.Context) error {
-	texts, err := w.a.store.Waiting(ctx)
-	if err != nil || len(texts) == 0 {
-		return err
-	}
-	all, err := w.a.store.List(ctx, true)
+	texts, err := w.a.store.WaitingTexts(ctx)
 	if err != nil {
 		return err
 	}
 	for _, t := range texts {
-		i := slices.IndexFunc(all, func(s registry.Session) bool { return s.ID == t.SessionID })
-		w.pending[t.SessionID] = append(w.pending[t.SessionID], &forward{id: t.ID, from: all[i], text: t.Text, marker: t.Marker})
+		s, err := w.a.store.Get(ctx, t.SessionID)
+		if err != nil {
+			return err
+		}
+		w.pending[s.ID] = append(w.pending[s.ID], &forward{id: t.ID, from: s, text: t.Text, marker: t.Marker})
 	}
 	return nil
 }
@@ -319,7 +318,7 @@ func (w *watcher) deliver(ctx context.Context, live []registry.Session, away boo
 		}
 		switch {
 		case err == nil && f.id != 0:
-			err = w.a.store.SentWaiting(ctx, f.id)
+			err = w.a.store.WaitingTextSent(ctx, f.id)
 		case err == nil:
 			err = w.a.store.SetHandled(ctx, f.from.ID, f.marker)
 		}

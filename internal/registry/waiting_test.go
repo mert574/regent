@@ -12,7 +12,7 @@ func TestWaitingTexts(t *testing.T) {
 
 	add := func(sessionID, text, marker string) int64 {
 		t.Helper()
-		id, err := st.AddWaiting(ctx, sessionID, text, marker)
+		id, err := st.AddWaitingText(ctx, sessionID, text, marker)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -20,7 +20,7 @@ func TestWaitingTexts(t *testing.T) {
 	}
 	markers := func() []string {
 		t.Helper()
-		texts, err := st.Waiting(ctx)
+		texts, err := st.WaitingTexts(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,23 +38,23 @@ func TestWaitingTexts(t *testing.T) {
 		"aaaaaa gone Session aaaaaa is gone.",
 		"bbbbbb error Session bbbbbb reported an error.",
 	}; !slices.Equal(got, want) {
-		t.Fatalf("Waiting = %q, want %q", got, want)
+		t.Fatalf("WaitingTexts = %q, want %q", got, want)
 	}
 
-	if err := st.SentWaiting(ctx, answer); err != nil {
+	if err := st.WaitingTextSent(ctx, answer); err != nil {
 		t.Fatal(err)
 	}
 	if s, err := st.Get(ctx, "bbbbbb"); err != nil || s.Handled != "answer:1" {
-		t.Errorf("after SentWaiting the handled marker is %q, %v, want answer:1", s.Handled, err)
+		t.Errorf("after WaitingTextSent the handled marker is %q, %v, want answer:1", s.Handled, err)
 	}
-	if err := st.DropWaiting(ctx, "bbbbbb"); err != nil {
+	if err := st.DropWaitingTexts(ctx, "bbbbbb"); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := markers(), []string{"aaaaaa gone Session aaaaaa is gone."}; !slices.Equal(got, want) {
-		t.Errorf("Waiting = %q, want %q", got, want)
+		t.Errorf("WaitingTexts = %q, want %q", got, want)
 	}
 
-	if _, err := st.AddWaiting(ctx, "ffffff", "text", "gone"); err == nil {
+	if _, err := st.AddWaitingText(ctx, "ffffff", "text", "gone"); err == nil {
 		t.Error("a text of an unknown session gave no error")
 	}
 }
