@@ -185,10 +185,11 @@ var ErrNoAnswer = errors.New("session has not answered yet")
 // or is not on the screen. Send then typed nothing.
 var ErrInputBusy = errors.New("the input line of the session has text or is not on the screen, so nothing was sent")
 
-// ErrInputEdited is returned by Send when the input line changed between the
-// text and the Enter. The text stays in the line unsent, together with what
-// the user typed. Do not send it again, because the line already holds it.
-var ErrInputEdited = errors.New("the input line of the session changed before Enter, so the message was typed but not sent")
+// ErrTypedNotSent is returned by Send when the text went into the input line
+// but Send did not press Enter, or does not know if the Enter arrived. The
+// user changed the line before Enter, or a call to Rex failed after the text
+// went in. The text may still be in the line. Do not send it again.
+var ErrTypedNotSent = errors.New("the message was typed into the input line of the session but not sent")
 
 // The markers around a bracketed paste.
 const (
@@ -446,10 +447,10 @@ func (c *Control) choose(ctx context.Context, server, block string, p startupPro
 // Codex needs a pause between the text and the Enter. After that pause Send
 // reads the screen again and presses Enter only when the input line shows
 // the message and nothing else. When the user typed in the meantime, Send
-// leaves the line as it is and returns ErrInputEdited. A key the user types
-// between that last read and the Enter still goes in with the message. For
-// Claude the Enter follows the text at once, so that gap is the time of one
-// call to Rex.
+// leaves the line as it is and returns ErrTypedNotSent. So does any failure
+// after the text went in. A key the user types between that last read and the
+// Enter still goes in with the message. For Claude there is no second read,
+// so that gap runs from the first read to the Enter, two calls to Rex.
 //
 // Send does not look at the state of the session.
 func (c *Control) Send(ctx context.Context, server, block string, provider Provider, tag, text string) error {
@@ -476,6 +477,14 @@ func (c *Control) Send(ctx context.Context, server, block string, provider Provi
 	if err := c.rex.Send(ctx, server, block, text); err != nil {
 		return err
 	}
+	if err := c.submit(ctx, server, block, provider, text); err != nil {
+		return errors.Join(ErrTypedNotSent, err)
+	}
+	return nil
+}
+
+// submit presses Enter on the text that Send typed.
+func (c *Control) submit(ctx context.Context, server, block string, provider Provider, text string) error {
 	// Codex ignores an Enter that comes right after the text.
 	if provider == Codex {
 		if err := c.sleep(ctx, codexEnterDelay); err != nil {
@@ -486,7 +495,7 @@ func (c *Control) Send(ctx context.Context, server, block string, provider Provi
 			return err
 		}
 		if !inputHolds(screen, provider, text) {
-			return ErrInputEdited
+			return errors.New("the user changed the line before Enter")
 		}
 	}
 	return c.rex.SendKey(ctx, server, block, "enter")

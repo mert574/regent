@@ -7,8 +7,9 @@ import (
 )
 
 // The screens are written after what rex format returns for each CLI. Claude
-// draws its hint in grey and Codex draws it faint. Both draw typed text in the
-// default color. Under the box comes a grey rule line or a colored footer.
+// draws its hint in grey and Codex draws it faint. Typed text has the default
+// color, except in the Codex theme of bgRow. Under the box comes a grey rule
+// line or a colored footer.
 const (
 	rule        = "\x1b[0m\x1b[38;2;138;138;138m────────\x1b[0m\r\n"
 	footer      = "  \x1b[38;2;246;226;183mGPT\x1b[0m · status\r\n"
@@ -26,7 +27,9 @@ const (
 	codexTyped   = codexGlyph + "half line\r\n\r\n" + footer + "\x1b[1;12H\n"
 	codexLines   = codexGlyph + "\r\n  b\r\n\r\n" + footer + "\x1b[1;3H\n"
 	codexBlanks  = codexGlyph + "\r\n\r\n  foo\r\n\r\n" + footer + "\x1b[1;3H\n"
-	codexDialog  = "  Allow the command?\r\n\x1b[1m› 1. Yes\x1b[0m\r\n  2. No\r\n\x1b[4;1H\n"
+	codexDialog  = "  Allow the command?\r\n\x1b[1m› 1. Yes\x1b[0m\r\n  2. No\r\n\r\n" + footer + "\x1b[2;3H\n"
+	// Claude draws ultrathink in a color for each letter.
+	claudeBright = rule + "❯\u00a0\x1b[38;2;235;95;87mu\x1b[38;2;255;185;137ml\x1b[38;2;145;200;130mt\x1b[0m\r\n" + rule + "\x1b[2;3H\n"
 )
 
 // codexWith is a Codex screen whose box shows text, wrapped at 20 columns,
@@ -67,6 +70,7 @@ func TestInputEmpty(t *testing.T) {
 		"claude two lines":           {claudeLines, Claude, false},
 		"claude blank lines first":   {claudeBlanks, Claude, false},
 		"claude shell mode":          {claudeShell, Claude, false},
+		"claude bright word":         {claudeBright, Claude, false},
 		"codex hint":                 {codexEmpty, Codex, true},
 		"codex typed":                {codexTyped, Codex, false},
 		"codex empty first line":     {codexLines, Codex, false},

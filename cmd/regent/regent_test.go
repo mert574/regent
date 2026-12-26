@@ -99,7 +99,7 @@ func (f *fakeControl) Send(_ context.Context, server, block string, p session.Pr
 	}
 	if f.edited {
 		f.edited = false
-		return session.ErrInputEdited
+		return session.ErrTypedNotSent
 	}
 	f.sent = append(f.sent, sentText{server, block, p, tag, text})
 	return nil

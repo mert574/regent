@@ -270,9 +270,9 @@ func (w *watcher) deliver(ctx context.Context, live []registry.Session, away boo
 			sender.from, sender.out, sender.inputWait = senderFor(f.from), io.Discard, 0
 			busy[parent.ID] = true
 			err = sender.send(ctx, parent.ID, text)
-			// The text is in the line of the parent now. The user sends or clears it.
-			if errors.Is(err, session.ErrInputEdited) {
-				to, err = parent.ID+", typed but not sent because the user edited the line", nil
+			// The text may be in the line of the parent now. The user sends or clears it.
+			if errors.Is(err, session.ErrTypedNotSent) {
+				to, err = parent.ID+", typed but not sent", nil
 			}
 		case time.Now().Before(f.retryAt):
 			continue

@@ -78,6 +78,7 @@ type fakeRex struct {
 	screens     []string
 	inputs      []string
 	inputsSeen  int
+	failFormat  int               // the format call, counted from 1, that fails
 	remote      map[string]string // files on the server for cp, path under the home folder -> content
 	stderr      map[string]string // subcommand -> stderr, the call then fails
 	noSession   bool              // the server has no session until rex new runs
@@ -108,10 +109,13 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 		return []byte(windowOut), nil, nil
 	case "block":
 		if slices.Contains(args, "format") {
+			f.inputsSeen++
+			if f.inputsSeen == f.failFormat {
+				return nil, []byte("Error: connection reset"), errors.New("exit status 1")
+			}
 			screen := claudeEmpty
 			if len(f.inputs) > 0 {
-				screen = f.inputs[min(f.inputsSeen, len(f.inputs)-1)]
-				f.inputsSeen++
+				screen = f.inputs[min(f.inputsSeen, len(f.inputs))-1]
 			}
 			out, err := json.Marshal(map[string]string{"content": screen})
 			return out, nil, err
@@ -548,15 +552,24 @@ func TestSendCodexWaitsBeforeEnter(t *testing.T) {
 func TestSendCodexLeavesALineTheUserEditedInThePause(t *testing.T) {
 	f := &fakeRex{inputs: []string{codexEmpty, codexWith("[main] hellox")}}
 	err := f.control().Send(context.Background(), "", "block:b1", Codex, "[main]", "hello")
-	if !errors.Is(err, ErrInputEdited) || f.count("send-key") != 0 {
-		t.Fatalf("err = %v, calls = %q, want ErrInputEdited and no key", err, f.calls)
+	if !errors.Is(err, ErrTypedNotSent) || f.count("send-key") != 0 {
+		t.Fatalf("err = %v, calls = %q, want ErrTypedNotSent and no key", err, f.calls)
+	}
+}
+
+func TestSendCodexReportsAFailedReadAfterTyping(t *testing.T) {
+	f := &fakeRex{inputs: []string{codexEmpty}, failFormat: 2}
+	err := f.control().Send(context.Background(), "", "block:b1", Codex, "[main]", "hello")
+	if !errors.Is(err, ErrTypedNotSent) || f.count("send-key") != 0 {
+		t.Fatalf("err = %v, calls = %q, want ErrTypedNotSent and no key", err, f.calls)
 	}
 }
 
 func TestSendTypesNothingWhileTheInputLineHasText(t *testing.T) {
-	for _, input := range []string{claudeTyped, codexTyped, "no input line\x1b[1;1H\n"} {
+	cases := map[string]Provider{claudeTyped: Claude, codexTyped: Codex, "no input line\x1b[1;1H\n": Claude}
+	for input, provider := range cases {
 		f := &fakeRex{inputs: []string{input}}
-		err := f.control().Send(context.Background(), "", "block:b1", Claude, "[main]", "hello")
+		err := f.control().Send(context.Background(), "", "block:b1", provider, "[main]", "hello")
 		if !errors.Is(err, ErrInputBusy) || len(f.calls) != 1 {
 			t.Fatalf("%q: err = %v, calls = %q", input, err, f.calls)
 		}

@@ -95,10 +95,23 @@ func (b inputBox) endsAt(line []cell, provider Provider) bool {
 
 // hint reports whether c belongs to the placeholder hint of an empty box.
 // Codex draws its hint faint. One Codex theme draws typed text in a color,
-// so color says nothing there. Claude draws its hint grey and all typed text,
-// commands and mentions included, in the default color.
+// so color says nothing there. Claude draws its hint grey. It draws typed
+// text in the default color, and some words like ultrathink in bright colors.
 func hint(c cell, provider Provider) bool {
-	return c.faint || provider == Claude && c.fg != ""
+	return c.faint || provider == Claude && grey(c.fg)
+}
+
+// grey reports whether the SGR color fg is a grey with no hue.
+func grey(fg string) bool {
+	p := strings.Split(fg, ";")
+	switch {
+	case len(p) == 5 && p[1] == "2":
+		return p[2] == p[3] && p[3] == p[4]
+	case len(p) == 3 && p[1] == "5":
+		n, _ := strconv.Atoi(p[2])
+		return n == 8 || n >= 232
+	}
+	return fg == "90"
 }
 
 // inputEmpty reports whether the input box on screen holds no text. That is
