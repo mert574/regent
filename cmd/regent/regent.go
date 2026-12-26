@@ -414,15 +414,16 @@ type startOptions struct {
 	host, provider, folder, kind, name, goal, model, brief string
 }
 
-// The limits of a name that start makes from a text.
+// slugWords and slugLen limit the names that slug makes.
 const (
 	slugWords = 4
 	slugLen   = 30
 )
 
-// slug makes a short name from text, like "fix-the-login" from "Fix the
-// login page!". It keeps the words of a-z and 0-9, lowercase, and joins the
-// first few with dashes. It returns "" when text has no such word.
+// slug makes a short name from text, like "fix-the-login-page" from "Fix
+// the login page!". It lowercases text, keeps the runs of a-z and 0-9 as
+// words and joins the first few with dashes. It returns "" when text has no
+// such word.
 func slug(text string) string {
 	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		return (r < 'a' || r > 'z') && (r < '0' || r > '9')

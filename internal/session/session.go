@@ -77,9 +77,10 @@ type StartRequest struct {
 	// Server is the Rex server to start the session on.
 	Server string
 	// UniqueLabel is a label that no other Rex session or window on the
-	// server has, like "regent-abc123". The new session or tab has this
-	// label until Rex reports it made it. A failed start then closes what
-	// has this label, so it never touches another session.
+	// server has, like "regent-abc123". Create makes the session or tab
+	// with this label and renames it once Rex reports that it runs. When
+	// the start fails, Create closes what has this label, so it never
+	// touches another session.
 	UniqueLabel string
 	// Label is the label the Rex session gets once it runs. It is not used
 	// when the CLI opens as a tab in ParentSession.
@@ -127,9 +128,9 @@ type Created struct {
 	// a new one from Create. Codex makes its own id later, so for Codex it
 	// is empty. LastAnswer finds it.
 	CLISessionID string
-	// LabelErr says why the session or the tab kept StartRequest.UniqueLabel
-	// and did not get its readable label. It is nil when the rename worked.
-	// The CLI runs either way.
+	// LabelErr is the error of the rename to StartRequest.Label or
+	// StartRequest.Window. The session or tab then keeps
+	// StartRequest.UniqueLabel. The CLI runs either way.
 	LabelErr error
 }
 
@@ -292,7 +293,8 @@ func (c *Control) createTab(ctx context.Context, req StartRequest, command []str
 }
 
 // cleanUp stops what a failed start may have made and returns err with the
-// error of the stop added. The arguments name it as for Stop.
+// error of the stop added. rexSession and rexWindow work as in Stop, and
+// either can be a label.
 func (c *Control) cleanUp(ctx context.Context, server string, err error, rexSession, rexWindow string) error {
 	// The stop has to run when ctx is cancelled too.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)

@@ -67,10 +67,11 @@ func New(bin string) *Client {
 	}}
 }
 
-// Session holds the ids that NewSession and NewWindow return.
+// Session holds the ids of the terminal that NewSession or NewWindow
+// started.
 type Session struct {
-	ID     string // the session, for Kill
-	Window string // the window that holds Block, for CloseWindow
+	ID     string // the session that holds the terminal, for Kill
+	Window string // the window that holds the terminal, for CloseWindow
 	Block  string // the terminal block, for every other call
 }
 
@@ -161,13 +162,14 @@ func terminalArgs(args []string, dir string, env map[string]string, command []st
 	return append(append(args, "--"), command...)
 }
 
-// RenameSession gives session the label label.
+// RenameSession sets the label of session. Labels do not have to be unique,
+// so pass the id of the session.
 func (c *Client) RenameSession(ctx context.Context, server, session, label string) error {
 	_, err := c.run(ctx, server, "session", "rename", session, label)
 	return err
 }
 
-// RenameWindow gives the window win of session the label label.
+// RenameWindow sets the label of the window win in session.
 func (c *Client) RenameWindow(ctx context.Context, server, session, win, label string) error {
 	_, err := c.run(ctx, server, "window", "rename", win, label, "-s", session)
 	return err
