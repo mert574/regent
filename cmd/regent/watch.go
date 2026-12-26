@@ -103,9 +103,9 @@ func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, ope
 //  2. For each session whose state changed since the last tick, or that
 //     reported the same state again, it reads the transcript when the
 //     session is working or done. A message the user typed there makes the
-//     user its driver. A session of kind main stays with the hub. The Rex
-//     labels its CLI changed are put back, see keepLabels. When the
-//     session is done, its last answer waits to go to its parent. An error
+//     user its driver. A session of kind main stays with the hub. When the
+//     session is done, its last answer waits to go to its parent and the
+//     Rex labels its CLI changed are put back, see keepLabels. An error
 //     or a gone session gets one short line instead. Nothing waits for a
 //     session of kind main, or for one the user drives. For a job session
 //     only an answer with a QUESTION: line waits.
@@ -174,7 +174,9 @@ func (w *watcher) changed(ctx context.Context, s *registry.Session) {
 			return
 		}
 		w.userInput(ctx, s, answer.Prompts)
-		w.keepLabels(ctx, *s)
+		if s.State == session.StateDone {
+			w.keepLabels(ctx, *s)
+		}
 		if s.State == session.StateDone && answer.Text != "" {
 			w.queue(ctx, s, answer.Text, answerMarker(answer))
 		}
