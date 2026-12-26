@@ -19,13 +19,14 @@ import (
 func (w *watcher) keepLabels(ctx context.Context, s registry.Session) {
 	owner := s
 	if s.RexWindow != "" {
-		all, err := w.a.store.List(ctx, true)
+		// Stopping the owner closes its tabs, so a live tab has a live owner.
+		live, err := w.a.store.List(ctx, false)
 		if err != nil {
 			w.logf("%v", err)
 			return
 		}
 		found := false
-		for _, o := range all {
+		for _, o := range live {
 			if o.RexWindow == "" && o.Host == s.Host && o.RexSession == s.RexSession {
 				owner, found = o, true
 				break
