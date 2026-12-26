@@ -167,7 +167,7 @@ regent start --host personal --provider codex --folder /home/me/src/app --goal "
 
 Once the CLI is up, regent sends `/goal all tests pass, or you have asked a question and wait for the answer`. The second half lets a session stop to ask a question. The goal must be one line.
 
-`--model` picks the model of the CLI. regent passes it on as `claude --model NAME` or `codex -m NAME` and saves it with the session. Without it the CLI uses its own default. A lead or a worker can not start a session on a model with `fable` in its name, in any case. Main can.
+`--model` picks the model of the CLI. regent passes it on as `claude --model NAME` or `codex -m NAME` and saves it with the session. Without it the CLI uses its own default. A lead or a worker can not start a session on a model with `fable` in its name, in any case. Main can. A lead or a worker that starts Claude has to pass `--model`, because the default of Claude can be a Fable model.
 
 ```bash
 regent start --host work --provider claude --folder /home/me/src/app --kind lead --model opus fix the failing test in the parser

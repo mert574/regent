@@ -372,6 +372,10 @@ func TestStartFromASession(t *testing.T) {
 	if code != 1 || !strings.Contains(stderr, "a lead can not start a session on Claude-FABLE-5") {
 		t.Errorf("fable from a lead: exit %d, stderr %q", code, stderr)
 	}
+	_, stderr, code = e.regent("start", "--host", "work", "--provider", "claude", "--folder", "/src/app", "run the tests")
+	if code != 1 || !strings.Contains(stderr, "a lead has to pass --model for claude") {
+		t.Errorf("claude with no model from a lead: exit %d, stderr %q", code, stderr)
+	}
 
 	e.sender = "a-value-no-session-has"
 	_, stderr, code = e.regent("start", "--host", "personal", "--provider", "codex", "--folder", "/src/app", "run the tests")

@@ -52,7 +52,8 @@ text into the session.
 
 A call from inside a session that regent started comes from that session.
 Any other call comes from main. A lead or a worker can start only a worker,
-and only on a model without "fable" in its name.
+and only on a model without "fable" in its name. For claude it has to pass
+--model.
 
 orchestrator starts the chat you talk to, a session of kind main, with the
 [orchestrator] table of the config. When one is live it prints its id.
@@ -417,8 +418,8 @@ type startOptions struct {
 // parent.
 //
 // A lead or a worker can start only a worker, and never on a model with
-// "fable" in its name. Main, the operator and fromUser can start any kind on
-// any model.
+// "fable" in its name. For Claude it has to name the model. Main, the
+// operator and fromUser can start any kind on any model.
 //
 // The record is saved as soon as Rex has made the session. When the start
 // fails after that, start stops the Rex session and saves the state "stopped".
@@ -448,6 +449,9 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 			return "", fmt.Errorf("a %s can start only a worker", a.from.kind)
 		case strings.Contains(strings.ToLower(o.model), "fable"):
 			return "", fmt.Errorf("a %s can not start a session on %s, only main can", a.from.kind, o.model)
+		// Without a model Claude can pick Fable as its default.
+		case provider == session.Claude && o.model == "":
+			return "", fmt.Errorf("a %s has to pass --model for claude, like --model opus", a.from.kind)
 		}
 	}
 
