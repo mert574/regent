@@ -43,8 +43,8 @@ type watcher struct {
 	// that is not in it counts as changed.
 	seen map[string]session.Status
 	// pending has the texts that wait for their parent, by the id of the
-	// session they come from.
-	pending map[string]*forward
+	// session they come from, oldest first.
+	pending map[string][]*forward
 	// away is the last away state that was printed. It is nil before the
 	// first one.
 	away *bool
@@ -60,11 +60,18 @@ type forward struct {
 	marker string
 	// failed is the last error that was printed for this text.
 	failed string
+	// retryAt is the earliest time to try the channel again after it failed.
+	// A failed send can leave part of a long text sent, and a retry sends
+	// that part again.
+	retryAt time.Time
 }
+
+// channelRetry is how long a text waits after a failed send to the user.
+const channelRetry = time.Minute
 
 // newWatcher returns a watcher with the real Tailscale and nothing seen yet.
 func newWatcher(a *app, log io.Writer, open func() (channel.Channel, error)) *watcher {
-	return &watcher{a: a, log: log, open: open, peers: tailscalePeers, seen: map[string]session.Status{}, pending: map[string]*forward{}}
+	return &watcher{a: a, log: log, open: open, peers: tailscalePeers, seen: map[string]session.Status{}, pending: map[string][]*forward{}}
 }
 
 // watch runs a tick at once and then one every interval, until ctx is
@@ -95,12 +102,14 @@ func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, ope
 //     to go to its parent. An error or a gone session gets one short line
 //     instead. Nothing waits for a session of kind main, or for one the
 //     user drives.
-//  3. It sends every text that waits. The parent of a session is the
-//     session that started it. Without a live one it is the live session of
-//     kind main. A parent that is not idle or done gets nothing yet, and the
-//     text waits for the next tick. A text for main ends with a line that
-//     says whether the user is away. With no main at all the text goes to
-//     the user through the channel.
+//  3. It sends the texts that wait, the oldest of each session first. The
+//     parent of a session is the session that started it. When that one is
+//     not live or the user drives it, the parent is the live session of kind
+//     main. A parent that is not idle or done gets nothing yet, and a parent
+//     gets one text per tick. A text for main ends with a line that says
+//     whether the user is away. With no main at all the text goes to the
+//     user through the channel. After a failed send there the text waits a
+//     minute.
 //  4. It starts the waiting jobs, like "regent job tick" does.
 //
 // An answer is passed on once. The registry keeps a marker of the last
@@ -137,8 +146,9 @@ func (w *watcher) tick(ctx context.Context) {
 		}
 	}
 
+	away := w.isAway(ctx)
 	if len(w.pending) > 0 {
-		w.deliver(ctx, live)
+		w.deliver(ctx, live, away)
 	}
 
 	jobs := *w.a
@@ -218,22 +228,25 @@ func typedByUser(text string) bool {
 // queue makes text wait for the parent of s, unless the marker says it went
 // out already. Nothing waits for main or for a session the user drives.
 func (w *watcher) queue(s *registry.Session, text, marker string) {
-	if s.Kind == registry.KindMain || s.Driver == registry.DriverUser || s.Handled == marker {
+	if s.Kind == registry.KindMain || s.Driver == registry.DriverUser || s.Handled == marker ||
+		slices.ContainsFunc(w.pending[s.ID], func(f *forward) bool { return f.marker == marker }) {
 		return
 	}
-	w.pending[s.ID] = &forward{from: *s, text: text, marker: marker}
+	w.pending[s.ID] = append(w.pending[s.ID], &forward{from: *s, text: text, marker: marker})
 }
 
-// deliver sends the texts that wait. live has the states of this tick.
-func (w *watcher) deliver(ctx context.Context, live []registry.Session) {
-	away := w.isAway(ctx)
+// deliver sends the texts that wait, the oldest text of each session first.
+// live has the states of this tick. A parent gets one text per tick, because
+// it is busy once it has one.
+func (w *watcher) deliver(ctx context.Context, live []registry.Session, away bool) {
+	busy := map[string]bool{}
 	for _, id := range slices.Sorted(maps.Keys(w.pending)) {
-		f := w.pending[id]
-		parent, found := parentOf(f.from, live)
+		f := w.pending[id][0]
+		parent, found, skipped := parentOf(f.from, live)
 		var err error
 		to := "the user"
 		switch {
-		case found && (parent.State != session.StateIdle && parent.State != session.StateDone || parent.Driver == registry.DriverUser):
+		case found && (busy[parent.ID] || parent.State != session.StateIdle && parent.State != session.StateDone):
 			continue
 		case found:
 			to = parent.ID
@@ -243,13 +256,19 @@ func (w *watcher) deliver(ctx context.Context, live []registry.Session) {
 			}
 			sender := *w.a
 			sender.from, sender.out = senderFor(f.from), io.Discard
+			busy[parent.ID] = true
 			err = sender.send(ctx, parent.ID, text)
+		case time.Now().Before(f.retryAt):
+			continue
 		default:
 			if w.ch == nil {
 				w.ch, err = w.open()
 			}
 			if err == nil {
 				err = w.a.tell(ctx, w.ch, f.from.ID, f.text)
+			}
+			if err != nil {
+				f.retryAt = time.Now().Add(channelRetry)
 			}
 		}
 		if err == nil {
@@ -262,32 +281,38 @@ func (w *watcher) deliver(ctx context.Context, live []registry.Session) {
 			}
 			continue
 		}
-		delete(w.pending, id)
+		if w.pending[id] = w.pending[id][1:]; len(w.pending[id]) == 0 {
+			delete(w.pending, id)
+		}
+		if skipped != "" {
+			to += ", because the user drives its parent " + skipped
+		}
 		w.logf("sent %s of %s to %s", strings.Split(f.marker, ":")[0], f.from.ID, to)
 	}
 }
 
 // parentOf returns the live session that gets the texts of s. That is its
-// parent, or the session of kind main when the parent is not live. It
-// reports false when there is neither.
-func parentOf(s registry.Session, live []registry.Session) (registry.Session, bool) {
+// parent, or the session of kind main when the parent is not live or the
+// user drives it. It reports false when there is neither. skipped is the id
+// of a parent that was passed over because the user drives it.
+func parentOf(s registry.Session, live []registry.Session) (parent registry.Session, found bool, skipped string) {
 	var main *registry.Session
 	for i := range live {
 		p := &live[i]
-		if !isLive(p.State) || p.ID == s.ID {
-			continue
-		}
-		if s.ParentID != "" && p.ID == s.ParentID {
-			return *p, true
-		}
-		if p.Kind == registry.KindMain && main == nil {
+		switch {
+		case !isLive(p.State) || p.ID == s.ID:
+		case p.ID == s.ParentID && p.Driver == registry.DriverUser:
+			skipped = p.ID
+		case p.ID == s.ParentID:
+			return *p, true, ""
+		case p.Kind == registry.KindMain && main == nil:
 			main = p
 		}
 	}
 	if main == nil {
-		return registry.Session{}, false
+		return registry.Session{}, false, skipped
 	}
-	return *main, true
+	return *main, true, skipped
 }
 
 // awayLine is the last line of a text for main.

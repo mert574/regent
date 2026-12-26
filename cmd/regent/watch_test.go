@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -258,6 +259,69 @@ func TestWatchErrorAndGone(t *testing.T) {
 	}
 	if got := e.reads("bbbbbb") + e.reads("cccccc"); got != 0 {
 		t.Errorf("read %d transcripts, want none", got)
+	}
+}
+
+func TestWatchDeliveryOrder(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"), watched("cccccc", registry.KindWorker, "aaaaaa"))
+	e.state("aaaaaa", session.StateWorking)
+	e.state("bbbbbb", session.StateDone)
+	e.state("cccccc", session.StateDone)
+	e.answer("bbbbbb", "DONE: b")
+	e.answer("cccccc", "DONE: c")
+	w, _ := e.watcher()
+
+	// The lead is busy. Then b fails, and its answer still waits before the line.
+	w.tick(ctx)
+	e.state("bbbbbb", session.StateError)
+	w.tick(ctx)
+	// One text per tick, because a parent with a text is busy.
+	e.state("aaaaaa", session.StateIdle)
+	var counts []int
+	for range 4 {
+		w.tick(ctx)
+		counts = append(counts, len(e.fake.sent))
+	}
+	var got []string
+	for _, s := range e.fake.sent {
+		got = append(got, s.tag+" "+s.text)
+	}
+	want := []string{
+		"[worker bbbbbb] DONE: b",
+		"[worker bbbbbb] Session bbbbbb reported an error. Look at it in Rex.",
+		"[worker cccccc] DONE: c",
+	}
+	if !slices.Equal(counts, []int{1, 2, 3, 3}) || !slices.Equal(got, want) {
+		t.Errorf("sent after each tick %v\n%s\nwant one per tick\n%s", counts, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestWatchSkipsAParentTheUserDrives(t *testing.T) {
+	e := newEnv(t)
+	lead := watched("aaaaaa", registry.KindLead, "")
+	lead.Driver = registry.DriverUser
+	e.seed(lead, watched("bbbbbb", registry.KindWorker, "aaaaaa"))
+	e.state("aaaaaa", session.StateIdle)
+	e.state("bbbbbb", session.StateDone)
+	e.answer("bbbbbb", "DONE: b")
+	e.ch.sendErr = errors.New("telegram is down")
+	w, log := e.watcher()
+
+	// No main, so it goes to the channel. A failed send waits a minute.
+	w.tick(ctx)
+	w.tick(ctx)
+	if len(e.ch.sent) != 1 || !strings.Contains(log.String(), "send bbbbbb to the user: telegram is down") {
+		t.Fatalf("channel got %q, log %q", e.ch.sent, log.String())
+	}
+	e.ch.sendErr = nil
+	w.pending["bbbbbb"][0].retryAt = time.Time{}
+	w.tick(ctx)
+	if len(e.ch.sent) != 2 || !strings.Contains(log.String(), "sent answer of bbbbbb to the user, because the user drives its parent aaaaaa") {
+		t.Errorf("channel got %q, log %q", e.ch.sent, log.String())
+	}
+	if len(e.fake.sent) != 0 {
+		t.Errorf("sent into the parent of the user: %+v", e.fake.sent)
 	}
 }
 
