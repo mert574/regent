@@ -45,6 +45,7 @@ type fakeControl struct {
 	answers   map[string]session.Answer // by CLI session id, wins over answer
 	busy      int                       // how many Sends find text in the input line
 	onBusy    func()                    // runs when a Send finds text there
+	edited    bool                      // the next Send types its text and finds the line edited before Enter
 
 	createReqs []session.StartRequest
 	readReqs   []session.ReadRequest
@@ -95,6 +96,10 @@ func (f *fakeControl) Send(_ context.Context, server, block string, p session.Pr
 			f.onBusy()
 		}
 		return session.ErrInputBusy
+	}
+	if f.edited {
+		f.edited = false
+		return session.ErrInputEdited
 	}
 	f.sent = append(f.sent, sentText{server, block, p, tag, text})
 	return nil

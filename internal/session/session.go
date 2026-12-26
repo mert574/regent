@@ -463,7 +463,7 @@ func (c *Control) Send(ctx context.Context, server, block string, provider Provi
 	if err != nil {
 		return err
 	}
-	if !inputEmpty(screen) {
+	if !inputEmpty(screen, provider) {
 		return ErrInputBusy
 	}
 	// Without bracketed paste a line break submits the text early.
@@ -485,7 +485,7 @@ func (c *Control) Send(ctx context.Context, server, block string, provider Provi
 		if err != nil {
 			return err
 		}
-		if !inputHolds(screen, text) {
+		if !inputHolds(screen, provider, text) {
 			return ErrInputEdited
 		}
 	}

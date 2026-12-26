@@ -40,29 +40,49 @@ func codexWith(text string) string {
 	return codexGlyph + strings.Join(rows, "\r\n  ") + "\r\n\r\n" + footer + fmt.Sprintf("\x1b[%d;%dH\n", len(rows), len(text)+3)
 }
 
+// bgRow is one row of the Codex box in the theme that gives the box a
+// background. That theme draws typed text in a color of its own too.
+func bgRow(text string) string {
+	return "\x1b[0m\x1b[38;2;32;35;40m\x1b[48;2;244;244;244m" + text + "      \x1b[0m\r\n"
+}
+
+var (
+	bgEmpty  = bgRow("›\x1b[2m Ask Codex to do anything") + bgRow("") + footer + "\x1b[1;3H\n"
+	bgTyped  = bgRow("› abc def") + bgRow("") + footer + "\x1b[1;10H\n"
+	bgHome   = bgRow("› abc def") + bgRow("") + footer + "\x1b[1;3H\n"
+	bgBlanks = bgRow("› ") + bgRow("") + bgRow("  foo") + bgRow("") + footer + "\x1b[1;3H\n"
+	bgLong   = bgRow("› [main] a line that") + bgRow("  wraps in the box") + bgRow("") + footer + "\x1b[2;20H\n"
+)
+
 func TestInputEmpty(t *testing.T) {
 	cases := map[string]struct {
-		screen string
-		want   bool
+		screen   string
+		provider Provider
+		want     bool
 	}{
-		"claude hint":                {claudeEmpty, true},
-		"claude no hint":             {claudeBare, true},
-		"claude typed":               {claudeTyped, false},
-		"claude cursor at the start": {claudeHome, false},
-		"claude two lines":           {claudeLines, false},
-		"claude blank lines first":   {claudeBlanks, false},
-		"claude shell mode":          {claudeShell, false},
-		"codex hint":                 {codexEmpty, true},
-		"codex typed":                {codexTyped, false},
-		"codex empty first line":     {codexLines, false},
-		"codex blank lines first":    {codexBlanks, false},
-		"codex dialog":               {codexDialog, false},
-		"no cursor":                  {rule + "❯\u00a0\r\n" + rule, false},
-		"no line under the box":      {rule + "❯\u00a0\r\n\x1b[2;3H\n", false},
-		"cursor below the screen":    {rule + "❯\u00a0\r\n" + rule + "\x1b[9;3H\n", false},
+		"claude hint":                {claudeEmpty, Claude, true},
+		"claude no hint":             {claudeBare, Claude, true},
+		"claude typed":               {claudeTyped, Claude, false},
+		"claude cursor at the start": {claudeHome, Claude, false},
+		"claude two lines":           {claudeLines, Claude, false},
+		"claude blank lines first":   {claudeBlanks, Claude, false},
+		"claude shell mode":          {claudeShell, Claude, false},
+		"codex hint":                 {codexEmpty, Codex, true},
+		"codex typed":                {codexTyped, Codex, false},
+		"codex empty first line":     {codexLines, Codex, false},
+		"codex blank lines first":    {codexBlanks, Codex, false},
+		"codex dialog":               {codexDialog, Codex, false},
+		"background hint":            {bgEmpty, Codex, true},
+		"background typed":           {bgTyped, Codex, false},
+		"background cursor at start": {bgHome, Codex, false},
+		"background blank lines":     {bgBlanks, Codex, false},
+		"no cursor":                  {rule + "❯\u00a0\r\n" + rule, Claude, false},
+		"no line under the box":      {rule + "❯\u00a0\r\n\x1b[2;3H\n", Claude, false},
+		"cursor below the screen":    {rule + "❯\u00a0\r\n" + rule + "\x1b[9;3H\n", Claude, false},
+		"cursor under the box":       {rule + "❯\u00a0\r\n" + rule + "\x1b[3;3H\n", Claude, false},
 	}
 	for name, tc := range cases {
-		if got := inputEmpty(tc.screen); got != tc.want {
+		if got := inputEmpty(tc.screen, tc.provider); got != tc.want {
 			t.Errorf("%s: got %v, want %v", name, got, tc.want)
 		}
 	}
@@ -70,22 +90,28 @@ func TestInputEmpty(t *testing.T) {
 
 func TestInputHolds(t *testing.T) {
 	long := "[main] " + pasteStart + strings.Repeat("a long report line\n", 90) + pasteEnd
+	tall := "[main] " + pasteStart + "item 1\nitem 2\nitem 3\nitem 4" + pasteEnd
 	cases := map[string]struct {
 		screen, typed string
 		want          bool
 	}{
 		"one line":           {codexWith("[main] hello"), "[main] hello", true},
 		"wrapped line":       {codexWith("[main] a line that wraps over three rows"), "[main] a line that wraps over three rows", true},
+		"background wrapped": {bgLong, "[main] a line that wraps in the box", true},
 		"short paste":        {codexGlyph + "[main] one\r\n  two\r\n\r\n" + footer + "\x1b[2;6H\n", "[main] " + pasteStart + "one\ntwo" + pasteEnd, true},
 		"long paste":         {codexWith("[main] [Pasted Content 1710 chars]"), long, true},
 		"key after a paste":  {codexWith("[main] [Pasted Content 1710 chars]x"), long, false},
+		"other paste":        {codexWith("[main] [Pasted Content 1711 chars]"), long, false},
+		"fast line as note":  {codexWith("[Pasted Content 12 chars]"), "[main] hello", true},
+		"scrolled box":       {bgRow("› item 3        ↑") + bgRow("  item 4") + bgRow("") + footer + "\x1b[2;9H\n", tall, true},
+		"scrolled box, key":  {bgRow("› item 3        ↑") + bgRow("  item 4x") + bgRow("") + footer + "\x1b[2;10H\n", tall, false},
 		"key after text":     {codexWith("[main] hellox"), "[main] hello", false},
 		"key before text":    {codexWith("x[main] hello"), "[main] hello", false},
 		"note without paste": {codexWith("[main] [Pasted Content 5 chars]"), "[main] hello", false},
 		"no box":             {codexDialog, "[main] hello", false},
 	}
 	for name, tc := range cases {
-		if got := inputHolds(tc.screen, tc.typed); got != tc.want {
+		if got := inputHolds(tc.screen, Codex, tc.typed); got != tc.want {
 			t.Errorf("%s: got %v, want %v", name, got, tc.want)
 		}
 	}

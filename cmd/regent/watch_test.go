@@ -136,6 +136,25 @@ func TestWatchKeepsTheAnswerWhileTheParentHasAHalfLine(t *testing.T) {
 	}
 }
 
+func TestWatchTypesAnAnswerOnceWhenTheUserEditsTheLine(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"))
+	e.state("aaaaaa", session.StateIdle)
+	e.state("bbbbbb", session.StateDone)
+	e.answer("bbbbbb", "DONE: the tests pass", session.Prompt{Text: "[lead aaaaaa] run the tests", At: time.Now()})
+	e.fake.edited = true
+	w, log := e.watcher()
+
+	w.tick(ctx)
+	w.tick(ctx)
+	if len(e.fake.sent) != 0 {
+		t.Fatalf("sent %+v, want the answer typed once and never again", e.fake.sent)
+	}
+	if got := log.String(); !strings.Contains(got, "typed but not sent") {
+		t.Errorf("log = %q", got)
+	}
+}
+
 func TestWatchSendsToMainOrToTheUser(t *testing.T) {
 	e := newEnv(t)
 	e.appendConfig("[away]\ndevices = [\"laptop\"]\n")
