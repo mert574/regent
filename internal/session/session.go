@@ -488,6 +488,34 @@ func (c *Control) Ping(ctx context.Context, server string) error {
 	return c.rex.Ping(ctx, server)
 }
 
+// KeepLabels puts the labels of a Rex session back when the CLI in it
+// renamed them. Rex's hook for agents can tell a CLI to rename its session,
+// and the user finds a session by the label regent gave it.
+//
+// The Rex session rexSession gets the label sessionLabel. With a rexWindow,
+// that tab of rexSession gets the label windowLabel too. It returns the
+// labels it changed, each as "OLD -> NEW", and nil when both were right.
+func (c *Control) KeepLabels(ctx context.Context, server, rexSession, sessionLabel, rexWindow, windowLabel string) ([]string, error) {
+	label, windows, err := c.rex.Labels(ctx, server, rexSession)
+	if err != nil {
+		return nil, err
+	}
+	var changed []string
+	if label != sessionLabel {
+		if err := c.rex.RenameSession(ctx, server, rexSession, sessionLabel); err != nil {
+			return changed, err
+		}
+		changed = append(changed, label+" -> "+sessionLabel)
+	}
+	if old, ok := windows[rexWindow]; ok && old != windowLabel {
+		if err := c.rex.RenameWindow(ctx, server, rexSession, rexWindow, windowLabel); err != nil {
+			return changed, err
+		}
+		changed = append(changed, old+" -> "+windowLabel)
+	}
+	return changed, nil
+}
+
 // Stop ends the CLI. With an empty rexWindow it kills the Rex session and
 // every tab in it. With a rexWindow it closes only that tab of rexSession.
 // Use the RexSession and RexWindow of Created. Stopping a session or a tab

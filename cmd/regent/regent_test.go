@@ -50,6 +50,7 @@ type fakeControl struct {
 	pinged     []string // the servers, in the order of the calls
 	sent       []sentText
 	stopped    []string
+	labels     []string // the calls of KeepLabels, "SESSION LABEL | WINDOW LABEL"
 }
 
 // sentText is one call of Send. The tag and the text stay apart, so a test
@@ -107,6 +108,11 @@ func (f *fakeControl) LastAnswer(_ context.Context, req session.ReadRequest) (se
 		return answer, nil
 	}
 	return f.answer, f.answerErr
+}
+
+func (f *fakeControl) KeepLabels(_ context.Context, _, rexSession, sessionLabel, rexWindow, windowLabel string) ([]string, error) {
+	f.labels = append(f.labels, rexSession+" "+sessionLabel+" | "+rexWindow+" "+windowLabel)
+	return nil, nil
 }
 
 // Stop notes "SERVER SESSION" for a kill and "SERVER SESSION WINDOW" for a

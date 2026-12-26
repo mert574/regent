@@ -115,6 +115,7 @@ type control interface {
 	Ping(ctx context.Context, server string) error
 	LastAnswer(ctx context.Context, req session.ReadRequest) (session.Answer, error)
 	Stop(ctx context.Context, server, rexSession, rexWindow string) error
+	KeepLabels(ctx context.Context, server, rexSession, sessionLabel, rexWindow, windowLabel string) ([]string, error)
 }
 
 // app holds what every command needs.
@@ -550,29 +551,16 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	req := session.StartRequest{
 		Server:      host.Server,
 		UniqueLabel: "regent-" + id,
-		Label:       name,
-		Window:      string(kind),
+		Label:       sessionLabel(kind, name, host.Name, parent),
+		Window:      windowLabel(kind, name),
 		Folder:      o.folder,
 		Provider:    provider,
 		Model:       o.model,
 		Prompt:      prompt,
 		Env:         map[string]string{senderEnv: token},
 	}
-	// A lead can have several worker tabs, so a worker's window shows its name.
-	switch kind {
-	case registry.KindWorker:
-		req.Window = "worker: " + name
-	case registry.KindMain:
-		req.Window = "orchestrator"
-	case registry.KindJob:
-		req.Window = name
-	}
-	if kind == registry.KindWorker && parent != nil {
-		if parent.Host == host.Name {
-			req.ParentSession = parent.RexSession
-		} else if parent.Name != "" {
-			req.Label = parent.Name
-		}
+	if kind == registry.KindWorker && parent != nil && parent.Host == host.Name {
+		req.ParentSession = parent.RexSession
 	}
 	created, err := a.ctl.Create(ctx, req)
 	if err != nil {
@@ -650,6 +638,32 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 		fmt.Fprintf(a.out, "  the Rex label stays regent-%s: %v\n", id, created.LabelErr)
 	}
 	return id, nil
+}
+
+// sessionLabel returns the label of the Rex session that a session of kind
+// with name gets when it owns that Rex session on host. A worker on another
+// host than its parent takes the name of the parent, when the parent has
+// one. parent can be nil. A worker in a tab gets no Rex session of its own.
+func sessionLabel(kind registry.Kind, name, host string, parent *registry.Session) string {
+	if kind == registry.KindWorker && parent != nil && parent.Host != host && parent.Name != "" {
+		return parent.Name
+	}
+	return name
+}
+
+// windowLabel returns the label of the window that a session of kind with
+// name runs in. A lead can have several worker tabs, so a worker's window
+// shows its name.
+func windowLabel(kind registry.Kind, name string) string {
+	switch kind {
+	case registry.KindWorker:
+		return "worker: " + name
+	case registry.KindMain:
+		return "orchestrator"
+	case registry.KindJob:
+		return name
+	}
+	return string(kind)
 }
 
 // ls asks Rex for the state of every live session at the same time, saves
