@@ -889,16 +889,18 @@ func (a *app) stopOne(ctx context.Context, id string, done map[string]bool) erro
 		fmt.Fprintln(a.out, id, stateStopped)
 	}
 	var errs []error
-	for _, child := range liveChildren(all, stopped) {
+	for _, child := range liveDescendants(all, stopped) {
 		errs = append(errs, a.stopOne(ctx, child.ID, done))
 	}
 	return errors.Join(errs...)
 }
 
-// liveChildren returns the live sessions in all that the sessions in ids
-// started. A child that is stopped or gone is not returned, but the search
-// goes on to its own children, because those can still run.
-func liveChildren(all []registry.Session, ids []string) []registry.Session {
+// liveDescendants returns the nearest live sessions in all that the sessions
+// in ids started, directly or through other sessions. A session that is
+// stopped or gone is not returned, but the search goes on to the sessions it
+// started, because those can still run. The search stops at a live session
+// and does not return the sessions below it.
+func liveDescendants(all []registry.Session, ids []string) []registry.Session {
 	var found []registry.Session
 	for len(ids) > 0 {
 		var dead []string

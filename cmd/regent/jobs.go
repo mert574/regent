@@ -211,7 +211,7 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 			continue
 		}
 		// A job waits idle for its workers, and the stop would end them.
-		if len(liveChildren(all, []string{all[i].ID})) > 0 {
+		if len(liveDescendants(all, []string{all[i].ID})) > 0 {
 			continue
 		}
 		// A stop fails when the host does not answer. The job then waits
