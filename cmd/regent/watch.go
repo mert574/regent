@@ -113,7 +113,8 @@ func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, ope
 //     not live or the user drives it, the parent is the live session of kind
 //     main. A parent that is not idle or done gets nothing yet, and a parent
 //     gets one text per tick. A text for main ends with a line that says
-//     whether the user is away. With no main at all the text goes to the
+//     whether the user is away, and so where a question for the user goes.
+//     With no main at all the text goes to the
 //     user through the channel. After a failed send there the text waits a
 //     minute.
 //  4. It starts the waiting jobs, like "regent job tick" does.
@@ -261,9 +262,9 @@ func (w *watcher) deliver(ctx context.Context, live []registry.Session, away boo
 			switch {
 			case parent.Kind != registry.KindMain:
 			case away:
-				text += "\n\nThe user is away. Ask with regent notify."
+				text += "\n\nThe user is away. A question for the user goes through regent notify."
 			default:
-				text += "\n\nThe user is at the computer."
+				text += "\n\nThe user is at the computer. A question for the user goes in a QUESTION: line."
 			}
 			sender := *w.a
 			sender.from, sender.out = senderFor(f.from), io.Discard
@@ -329,8 +330,8 @@ func parentOf(s registry.Session, live []registry.Session) (parent registry.Sess
 // isAway reports whether the user is away and prints a line when that
 // changed. The user is away when the last message the user typed into any
 // session is older than the quiet time of the config, or when every device
-// of the config is offline in Tailscale. A failed Tailscale call counts as
-// online.
+// of the config is offline in Tailscale. Before the user typed into any
+// session only the devices count. A failed Tailscale call counts as online.
 func (w *watcher) isAway(ctx context.Context) bool {
 	all, err := w.a.store.List(ctx, true)
 	if err != nil {
@@ -342,7 +343,8 @@ func (w *watcher) isAway(ctx context.Context) bool {
 			last = s.LastInput
 		}
 	}
-	away := time.Since(last) > w.a.cfg.Away.Quiet
+	// With no saved input there is no quiet time to measure.
+	away := !last.IsZero() && time.Since(last) > w.a.cfg.Away.Quiet
 	if devices := w.a.cfg.Away.Devices; !away && len(devices) > 0 {
 		online, err := w.peers(ctx)
 		if err != nil {

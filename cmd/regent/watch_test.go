@@ -129,6 +129,17 @@ func TestWatchSendsToMainOrToTheUser(t *testing.T) {
 		t.Fatalf("channel got %q", e.ch.sent)
 	}
 
+	// With no input saved yet only the devices count.
+	if w.isAway(ctx) {
+		t.Error("away with no input saved and the laptop online")
+	}
+	online := w.peers
+	w.peers = func(context.Context) (map[string]bool, error) { return map[string]bool{"laptop": false}, nil }
+	if !w.isAway(ctx) {
+		t.Error("at the computer with no input saved and the laptop offline")
+	}
+	w.peers = online
+
 	e.seed(watched("cccccc", registry.KindMain, ""), watched("dddddd", registry.KindLead, ""))
 	e.state("cccccc", session.StateIdle)
 	e.state("dddddd", session.StateDone)
@@ -139,7 +150,7 @@ func TestWatchSendsToMainOrToTheUser(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.tick(ctx)
-	want := sentText{workServer, "block:cccccc", session.Claude, "[lead dddddd]", "DONE: shipped\n\nThe user is at the computer."}
+	want := sentText{workServer, "block:cccccc", session.Claude, "[lead dddddd]", "DONE: shipped\n\nThe user is at the computer. A question for the user goes in a QUESTION: line."}
 	if len(e.fake.sent) != 1 || e.fake.sent[0] != want {
 		t.Fatalf("sent %+v, want %+v", e.fake.sent, want)
 	}
@@ -151,7 +162,7 @@ func TestWatchSendsToMainOrToTheUser(t *testing.T) {
 	e.state("dddddd", session.StateDone)
 	e.answer("dddddd", "DONE: shipped again")
 	w.tick(ctx)
-	if got := e.fake.sent[len(e.fake.sent)-1].text; got != "DONE: shipped again\n\nThe user is away. Ask with regent notify." || len(e.fake.sent) != 2 {
+	if got := e.fake.sent[len(e.fake.sent)-1].text; got != "DONE: shipped again\n\nThe user is away. A question for the user goes through regent notify." || len(e.fake.sent) != 2 {
 		t.Errorf("sent %+v", e.fake.sent)
 	}
 

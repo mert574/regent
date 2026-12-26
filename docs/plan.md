@@ -81,7 +81,6 @@ Steps 1, 2 and 3 are done. Step 3 has `regent orchestrator`, `regent watch` and 
 - What happens when the hub or the watcher types into a session while you are halfway through a line there, main included.
 - Rex can say `done` before the CLI wrote the last line of its transcript. The watcher then reads the answer before it.
 - Two Codex sessions that start in one folder at the same time can get each other's transcript, when the first read of one comes before the other's id is saved.
-- You count as away when you never typed into any session, because no time of your input is saved yet.
 - A gone or error line that waits for a busy parent is lost when the watcher restarts.
 - How Codex saves the message that keeps a goal going, once it runs a goal past one turn.
 - Codex gives its Rex session a new label although the role text asks it to keep the label. Rex's guide for agents wins there.
@@ -91,6 +90,7 @@ Answered since the first version:
 
 - Offline comes from `tailscale status`, which gives online or last seen for each machine.
 - You typed means a message without a sender tag.
+- Before you typed into any session, only Tailscale says whether you are away.
 - Busy is the number of sessions in `working` on that host in the registry.
 - `regent read` on a host with no open Rex session opens a short one for `rex cp` and kills it after.
 - The orchestrator calls `regent` from inside Codex on the hub without trouble.
