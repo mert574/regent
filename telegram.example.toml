@@ -7,3 +7,7 @@ token = "123456789:replace-with-the-token-of-your-bot"
 # Your own Telegram user id. The bot talks to this account only. regent
 # refuses the file while the id is 0.
 allowed_user_id = 0
+
+# The address of the Bot API server. Leave it out to use Telegram's own
+# server. Set it when you run a Bot API server yourself.
+# api_url = "http://localhost:8081"

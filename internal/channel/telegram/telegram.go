@@ -31,6 +31,7 @@ package telegram
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -79,6 +80,10 @@ type Config struct {
 	Token string `toml:"token"`
 	// AllowedUserID is the Telegram id of the only user the bot talks to.
 	AllowedUserID int64 `toml:"allowed_user_id"`
+	// APIURL is the address of the Bot API server, like
+	// "http://localhost:8081" for a server you run yourself. New uses
+	// https://api.telegram.org when it is empty.
+	APIURL string `toml:"api_url"`
 }
 
 // LoadConfig reads and checks the Telegram config file at path.
@@ -123,7 +128,6 @@ func LoadConfig(path string) (Config, error) {
 // update it got, so only one goroutine may call it.
 type Client struct {
 	cfg        Config
-	baseURL    string
 	httpClient *http.Client
 	// next is the id of the first update Receive has not seen.
 	next int64
@@ -131,9 +135,9 @@ type Client struct {
 
 // New returns a Client for the bot and the user in cfg. It sends no request.
 func New(cfg Config) *Client {
+	cfg.APIURL = cmp.Or(cfg.APIURL, "https://api.telegram.org")
 	return &Client{
-		cfg:     cfg,
-		baseURL: "https://api.telegram.org",
+		cfg: cfg,
 		httpClient: &http.Client{
 			Timeout: httpTimeout,
 			// A redirect would put the URL with the token into Referer.
@@ -399,7 +403,7 @@ func (c *Client) poll(ctx context.Context, timeout int) (msgs []channel.Message,
 func (c *Client) call(ctx context.Context, method string, params map[string]any, out any) error {
 	body, _ := json.Marshal(params) // numbers and strings always marshal
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.baseURL+"/bot"+c.cfg.Token+"/"+method, bytes.NewReader(body))
+		c.cfg.APIURL+"/bot"+c.cfg.Token+"/"+method, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("telegram %s: %w", method, withoutURL(err))
 	}

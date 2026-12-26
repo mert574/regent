@@ -56,9 +56,7 @@ func fakeAPI(t *testing.T, replies ...string) (*Client, *[]call) {
 		io.WriteString(w, reply)
 	}))
 	t.Cleanup(srv.Close)
-	c := New(Config{Token: testToken, AllowedUserID: testUser})
-	c.baseURL = srv.URL
-	return c, &calls
+	return New(Config{Token: testToken, AllowedUserID: testUser, APIURL: srv.URL}), &calls
 }
 
 func TestReceiveKeepsOnlyTheAllowedUser(t *testing.T) {
@@ -296,10 +294,8 @@ func TestErrorsNeverHaveTheToken(t *testing.T) {
 	srv := httptest.NewServer(nil)
 	srv.Close()
 	// One error comes from sending the request and one from building it.
-	for name, baseURL := range map[string]string{"server is down": srv.URL, "URL does not parse": "http://bad host"} {
-		c := New(Config{Token: testToken, AllowedUserID: testUser})
-		c.baseURL = baseURL
-		_, err := c.Send(ctx, "hello")
+	for name, apiURL := range map[string]string{"server is down": srv.URL, "URL does not parse": "http://bad host"} {
+		_, err := New(Config{Token: testToken, AllowedUserID: testUser, APIURL: apiURL}).Send(ctx, "hello")
 		if err == nil {
 			t.Fatalf("%s: no error", name)
 		}
