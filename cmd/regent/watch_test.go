@@ -279,6 +279,101 @@ func TestWatchErrorAndGone(t *testing.T) {
 	}
 }
 
+func TestWatchKeepsWaitingTextsOverARestart(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"),
+		watched("cccccc", registry.KindWorker, "aaaaaa"), watched("dddddd", registry.KindWorker, "aaaaaa"))
+	e.state("aaaaaa", session.StateWorking)
+	e.state("bbbbbb", session.StateError)
+	e.state("cccccc", session.StateGone)
+	e.state("dddddd", session.StateDone)
+	e.answer("dddddd", "DONE: d")
+	first, _ := e.watcher()
+	first.tick(ctx)
+	// d answers again while no watcher runs.
+	e.state("dddddd", session.StateDone)
+	e.answer("dddddd", "DONE: d again")
+
+	// A new watcher starts the way watch does, and the lead is free now.
+	second, _ := e.watcher()
+	if err := second.loadWaiting(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second.markOld(ctx)
+	e.state("aaaaaa", session.StateIdle)
+	for range 4 {
+		second.tick(ctx)
+	}
+	// A third watcher has nothing left to send.
+	sent := len(e.fake.sent)
+	third, _ := e.watcher()
+	if err := third.loadWaiting(ctx); err != nil {
+		t.Fatal(err)
+	}
+	third.markOld(ctx)
+	third.tick(ctx)
+	if extra := e.fake.sent[sent:]; len(extra) != 0 {
+		t.Errorf("the third watcher sent %+v", extra)
+	}
+
+	var got []string
+	for _, s := range e.fake.sent {
+		got = append(got, s.tag+" "+s.text)
+	}
+	want := []string{
+		"[worker bbbbbb] Session bbbbbb reported an error. Look at it in Rex.",
+		"[worker cccccc] Session cccccc is gone. Its Rex block no longer exists.",
+		"[worker dddddd] DONE: d",
+		"[worker dddddd] DONE: d again",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if left, err := e.store().WaitingTexts(ctx); err != nil || len(left) != 0 {
+		t.Errorf("still waiting %+v, %v", left, err)
+	}
+}
+
+func TestWatchDropsTextsOfATakeoverOverARestart(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"),
+		watched("cccccc", registry.KindWorker, "aaaaaa"), watched("mmmmmm", registry.KindMain, ""))
+	e.state("aaaaaa", session.StateWorking)
+	e.state("bbbbbb", session.StateDone)
+	e.state("cccccc", session.StateDone)
+	e.state("mmmmmm", session.StateIdle)
+	e.answer("bbbbbb", "DONE: b")
+	e.answer("cccccc", "DONE: c")
+	first, _ := e.watcher()
+	first.tick(ctx)
+
+	// The user took over b and its parent, and the old watcher stopped before
+	// it dropped the texts of b.
+	st := e.store()
+	for _, id := range []string{"aaaaaa", "bbbbbb"} {
+		if err := st.SetDriver(ctx, id, registry.DriverUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second, _ := e.watcher()
+	if err := second.loadWaiting(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second.markOld(ctx)
+	e.state("aaaaaa", session.StateIdle)
+	for range 3 {
+		second.tick(ctx)
+	}
+
+	if len(e.fake.sent) != 1 || e.fake.sent[0].block != "block:mmmmmm" ||
+		!strings.HasPrefix(e.fake.sent[0].text, "DONE: c\n\n") {
+		t.Errorf("sent %+v, want only the answer of c, to main", e.fake.sent)
+	}
+	if left, err := st.WaitingTexts(ctx); err != nil || len(left) != 0 {
+		t.Errorf("still waiting %+v, %v", left, err)
+	}
+}
+
 func TestWatchDeliveryOrder(t *testing.T) {
 	e := newEnv(t)
 	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"), watched("cccccc", registry.KindWorker, "aaaaaa"))

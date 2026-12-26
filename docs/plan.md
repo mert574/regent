@@ -81,7 +81,6 @@ Steps 1, 2 and 3 are done. Step 3 has `regent orchestrator`, `regent watch` and 
 - What happens when the hub or the watcher types into a session while you are halfway through a line there, main included.
 - Rex can say `done` before the CLI wrote the last line of its transcript. The watcher then reads the answer before it.
 - Two Codex sessions that start in one folder at the same time can get each other's transcript, when the first read of one comes before the other's id is saved.
-- A gone or error line that waits for a busy parent is lost when the watcher restarts.
 - How Codex saves the message that keeps a goal going, once it runs a goal past one turn.
 - Codex gives its Rex session a new label although the role text asks it to keep the label. Rex's guide for agents wins there.
 - Workers on the same machine as their lead could open as windows inside the lead's Rex session, so your session list stays short. Not tried.
