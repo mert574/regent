@@ -84,6 +84,10 @@ const (
 	// that is half typed in the session. It stays under the two minutes an
 	// agent's shell tool waits for a command.
 	inputWait = 90 * time.Second
+	// startInputWait is the same wait for the goal and the first message of
+	// a new session. Nobody has typed there yet, so it only covers a CLI that
+	// has not drawn its input line yet and keeps the start short.
+	startInputWait = 10 * time.Second
 	// senderEnv is the variable that holds the token of a session. Codex
 	// hides variables with KEY, SECRET or TOKEN in the name from its shell.
 	senderEnv = "REGENT_SENDER"
@@ -622,11 +626,12 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	case err != nil || o.goal == "":
 	case !notReady:
 		// The CLI may not have drawn its input line yet, or may still show the goal.
-		err = a.whenInputEmpty(ctx, func() error {
+		wait := min(a.inputWait, startInputWait)
+		err = whenInputEmpty(ctx, wait, func() error {
 			return a.ctl.Send(ctx, host.Server, created.RexBlock, provider, "", "/goal "+o.goal+goalSuffix)
 		})
 		if err == nil && sendLater && message != "" {
-			err = a.whenInputEmpty(ctx, func() error {
+			err = whenInputEmpty(ctx, wait, func() error {
 				return a.ctl.Send(ctx, host.Server, created.RexBlock, provider, a.from.tag, message)
 			})
 		}
@@ -820,13 +825,13 @@ func (a *app) lastAnswer(ctx context.Context, s registry.Session) (session.Answe
 // a.inputWait and then gives up. Each try checks the session from the start,
 // because it can be blocked or driven by the user by then.
 func (a *app) send(ctx context.Context, id, text string) error {
-	return a.whenInputEmpty(ctx, func() error { return a.sendOnce(ctx, id, text) })
+	return whenInputEmpty(ctx, a.inputWait, func() error { return a.sendOnce(ctx, id, text) })
 }
 
 // whenInputEmpty runs try until it returns something other than
-// session.ErrInputBusy or a.inputWait has passed.
-func (a *app) whenInputEmpty(ctx context.Context, try func() error) error {
-	deadline := time.Now().Add(a.inputWait)
+// session.ErrInputBusy or wait has passed.
+func whenInputEmpty(ctx context.Context, wait time.Duration, try func() error) error {
+	deadline := time.Now().Add(wait)
 	for {
 		err := try()
 		if !errors.Is(err, session.ErrInputBusy) || !time.Now().Before(deadline) {

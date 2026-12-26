@@ -230,7 +230,7 @@ A Codex session has no id that regent knows at the start. The first read finds i
 
 Types the tag of the caller and a text into a session and presses Enter. It asks Rex for the state first. A blocked session gets no text, because the Enter would answer the prompt it waits at. Answer that prompt in Rex, then send again.
 
-regent never mixes its text with a line you are typing. Before it types, it reads the screen and checks that the input line of the CLI is empty. A grey or faint hint in an empty line counts as empty. While the line has text, `send` looks again every 2 seconds and after 90 seconds fails with nothing sent. It never clears or sends your half line. A screen with no input line, like a dialog, counts as busy too. The start of a session waits the same way before it sends the goal and the first message.
+regent never mixes its text with a line you are typing. Before it types, it reads the screen and checks that the input line of the CLI is empty. A grey or faint hint in an empty line counts as empty. While the line has text, `send` looks again every 2 seconds and after 90 seconds fails with nothing sent. It never clears or sends your half line. A screen with no input line, like a dialog, counts as busy too. The start of a session waits up to 10 seconds the same way before it sends the goal, and for Codex the first message.
 
 ```bash
 regent send 3fa91c now run the whole test suite

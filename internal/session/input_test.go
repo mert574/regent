@@ -2,8 +2,9 @@ package session
 
 import "testing"
 
-// The screens are trimmed from what rex format returns for each CLI. Claude
-// draws its hint in grey and Codex draws it faint.
+// The screens are written after what rex format returns for each CLI. Claude
+// draws its hint in grey and Codex draws it faint. Both draw typed text in the
+// default color.
 const (
 	rule        = "\x1b[0m\x1b[38;2;138;138;138m────────\x1b[0m\r\n"
 	claudeOld   = "\x1b[38;2;0;0;0m❯\u00a0an old message\x1b[0m\r\n"

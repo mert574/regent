@@ -28,9 +28,8 @@ type cell struct {
 // inputEmpty reports whether the input line on screen holds no text. screen
 // comes from rex.Client.Screen. The line is empty when the cursor sits right
 // after the prompt glyph, the rest of that row is blank or a placeholder hint
-// and the row below holds no typed text either. A screen with the cursor
-// anywhere else counts as not empty. That covers a draft of several lines, a
-// cursor moved back into the text, a shell-mode prompt and a dialog.
+// and the row below holds no typed text either. Everything else counts as
+// not empty, like a draft of several lines, a shell-mode prompt or a dialog.
 func inputEmpty(screen string) bool {
 	m := cursorRE.FindStringSubmatch(screen)
 	if m == nil {

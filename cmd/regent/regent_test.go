@@ -1041,8 +1041,6 @@ func TestNoCommandLineSendsAsTheUser(t *testing.T) {
 	}
 }
 
-// This is how the code for a channel sends a text of the user. It works on a
-// copy of app with from set to fromUser.
 func TestSendWaitsForAnEmptyInputLine(t *testing.T) {
 	e := newEnv(t)
 	e.seed(row("aaaaaa", "work", "idle"))
@@ -1078,8 +1076,20 @@ func TestSendWaitsForAnEmptyInputLine(t *testing.T) {
 	if err := a.send(ctx, "aaaaaa", "hello"); err == nil || !strings.Contains(err.Error(), "blocked") || len(e.fake.sent) != 1 {
 		t.Errorf("err = %v, sent %+v, want the blocked error and nothing more", err, e.fake.sent)
 	}
+
+	// A new session that has not drawn its input line yet gets the goal a moment later.
+	e.fake.busy, e.fake.onBusy = 1, nil
+	e.fake.ready = session.Status{State: session.StateIdle}
+	if _, err := a.start(ctx, startOptions{host: "work", provider: "claude", folder: "/src/app", kind: "lead", brief: "fix the bug", goal: "the bug is fixed"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.fake.sent[len(e.fake.sent)-1].text; !strings.HasPrefix(got, "/goal the bug is fixed") {
+		t.Errorf("last text = %q, want the goal", got)
+	}
 }
 
+// This is how the code for a channel sends a text of the user. It works on a
+// copy of app with from set to fromUser.
 func TestSendAndStartFromTheUser(t *testing.T) {
 	e := newEnv(t)
 	e.seed(row("bbbbbb", "personal", "idle"))
