@@ -245,7 +245,7 @@ A session you typed in is yours. Another session can not send it anything until 
 
 ### stop
 
-Kills the Rex session and sets the record to `stopped`. It takes one or more ids. A worker in a tab loses only its tab. Killing a Rex session also ends the worker tabs in it, so those records are set to `stopped` too. Every live session that a stopped session started stops with it, at any depth, in a tab or in its own Rex session. When one of them fails to stop, the others still stop and the command exits 1.
+Kills the Rex session and sets the record to `stopped`. It takes one or more ids. A worker in a tab loses only its tab. Killing a Rex session also ends the worker tabs in it, so those records are set to `stopped` too. Every live session that a stopped session started stops with it, at any depth, in a tab or in its own Rex session. A session that is already stopped or gone does not end the search, because the sessions it started can still run. When one of them fails to stop, it keeps its own children, the others still stop and the command exits 1.
 
 ```bash
 regent stop 3fa91c b07

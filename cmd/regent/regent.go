@@ -869,14 +869,14 @@ func (a *app) stopOne(ctx context.Context, id string, done map[string]bool) erro
 	if err := a.ctl.Stop(ctx, host.Server, s.RexSession, s.RexWindow); err != nil {
 		return fmt.Errorf("stop %s: %w", s.ID, err)
 	}
-	live, err := a.store.List(ctx, false)
+	all, err := a.store.List(ctx, true)
 	if err != nil {
 		return err
 	}
 	stopped := []string{s.ID}
 	if s.RexWindow == "" {
-		for _, tab := range live {
-			if tab.RexWindow != "" && tab.Host == s.Host && tab.RexSession == s.RexSession {
+		for _, tab := range all {
+			if isLive(tab.State) && tab.RexWindow != "" && tab.Host == s.Host && tab.RexSession == s.RexSession {
 				stopped = append(stopped, tab.ID)
 			}
 		}
@@ -889,12 +889,31 @@ func (a *app) stopOne(ctx context.Context, id string, done map[string]bool) erro
 		fmt.Fprintln(a.out, id, stateStopped)
 	}
 	var errs []error
-	for _, child := range live {
-		if slices.Contains(stopped, child.ParentID) {
-			errs = append(errs, a.stopOne(ctx, child.ID, done))
-		}
+	for _, child := range liveChildren(all, stopped) {
+		errs = append(errs, a.stopOne(ctx, child.ID, done))
 	}
 	return errors.Join(errs...)
+}
+
+// liveChildren returns the live sessions in all that the sessions in ids
+// started. A child that is stopped or gone is not returned, but the search
+// goes on to its own children, because those can still run.
+func liveChildren(all []registry.Session, ids []string) []registry.Session {
+	var found []registry.Session
+	for len(ids) > 0 {
+		var dead []string
+		for _, s := range all {
+			switch {
+			case !slices.Contains(ids, s.ParentID):
+			case isLive(s.State):
+				found = append(found, s)
+			default:
+				dead = append(dead, s.ID)
+			}
+		}
+		ids = dead
+	}
+	return found
 }
 
 // isLive reports whether a session in this state still exists in Rex.

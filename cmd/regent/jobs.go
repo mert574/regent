@@ -196,34 +196,32 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 	if err != nil || len(jobs) == 0 {
 		return nil, err
 	}
-	live, err := a.store.List(ctx, false)
+	all, err := a.store.List(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := a.refreshStates(ctx, live); err != nil {
+	if _, err := a.refreshStates(ctx, all); err != nil {
 		return nil, err
 	}
 	// A job session stays live after its work is done. The next run stops
 	// it, so the runs of one job do not fill a host.
 	for _, job := range jobs {
-		i := slices.IndexFunc(live, func(s registry.Session) bool { return s.ID == job.LastSession })
-		if i < 0 || live[i].State != session.StateDone && live[i].State != session.StateIdle {
+		i := slices.IndexFunc(all, func(s registry.Session) bool { return s.ID == job.LastSession })
+		if i < 0 || all[i].State != session.StateDone && all[i].State != session.StateIdle {
 			continue
 		}
 		// A job waits idle for its workers, and the stop would end them.
-		if slices.ContainsFunc(live, func(s registry.Session) bool {
-			return isLive(s.State) && s.ParentID == live[i].ID
-		}) {
+		if len(liveChildren(all, []string{all[i].ID})) > 0 {
 			continue
 		}
 		// A stop fails when the host does not answer. The job then waits
 		// for that host below.
 		if a.stopOne(ctx, job.LastSession, map[string]bool{}) == nil {
-			live[i].State = stateStopped
+			all[i].State = stateStopped
 		}
 	}
 	count := map[string]int{}
-	for _, s := range live {
+	for _, s := range all {
 		if isLive(s.State) {
 			count[s.Host]++
 		}
