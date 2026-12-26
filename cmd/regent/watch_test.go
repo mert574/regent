@@ -262,6 +262,51 @@ func TestWatchErrorAndGone(t *testing.T) {
 	}
 }
 
+func TestWatchKeepsWaitingTextsOverARestart(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"),
+		watched("cccccc", registry.KindWorker, "aaaaaa"), watched("dddddd", registry.KindWorker, "aaaaaa"))
+	e.state("aaaaaa", session.StateWorking)
+	e.state("bbbbbb", session.StateError)
+	e.state("cccccc", session.StateGone)
+	e.state("dddddd", session.StateDone)
+	e.answer("dddddd", "DONE: d")
+	first, _ := e.watcher()
+	first.tick(ctx)
+
+	// A new watcher starts the way watch does, and the lead is free now.
+	second, _ := e.watcher()
+	if err := second.loadWaiting(ctx); err != nil {
+		t.Fatal(err)
+	}
+	second.markOld(ctx)
+	e.state("aaaaaa", session.StateIdle)
+	for range 4 {
+		second.tick(ctx)
+	}
+	third, _ := e.watcher()
+	if err := third.loadWaiting(ctx); err != nil {
+		t.Fatal(err)
+	}
+	third.tick(ctx)
+
+	var got []string
+	for _, s := range e.fake.sent {
+		got = append(got, s.tag+" "+s.text)
+	}
+	want := []string{
+		"[worker bbbbbb] Session bbbbbb reported an error. Look at it in Rex.",
+		"[worker cccccc] Session cccccc is gone. Its Rex block no longer exists.",
+		"[worker dddddd] DONE: d",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if left, err := e.store().Waiting(ctx); err != nil || len(left) != 0 {
+		t.Errorf("still waiting %+v, %v", left, err)
+	}
+}
+
 func TestWatchDeliveryOrder(t *testing.T) {
 	e := newEnv(t)
 	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"), watched("cccccc", registry.KindWorker, "aaaaaa"))

@@ -32,8 +32,8 @@ var tagRE = regexp.MustCompile(`^\[(main|user|(lead|worker|job) [0-9a-f]+)\] `)
 // asks for an answer.
 var questionRE = regexp.MustCompile(`(?m)^QUESTION:`)
 
-// watcher is the state of "regent watch" between two ticks. Only the
-// markers in the registry outlive the process.
+// watcher is the state of "regent watch" between two ticks. The markers and
+// the texts that wait are also in the registry, so they outlive the process.
 type watcher struct {
 	a *app
 	// log gets one line for each thing the watcher did.
@@ -56,6 +56,9 @@ type watcher struct {
 
 // forward is a text from a session to its parent.
 type forward struct {
+	// id is the ID of the text in the registry. It is 0 when saving it there
+	// failed.
+	id int64
 	// from is the session the text comes from, as it was when the text was
 	// made.
 	from registry.Session
@@ -78,14 +81,18 @@ func newWatcher(a *app, log io.Writer, open func() (channel.Channel, error)) *wa
 	return &watcher{a: a, log: log, open: open, peers: tailscalePeers, seen: map[string]session.Status{}, pending: map[string][]*forward{}}
 }
 
-// watch marks what the sessions show now as passed on, so nothing old goes
-// out. Then it runs a tick at once and one every interval, until ctx is
-// cancelled. Then it returns nil. Only main and the operator can run it.
+// watch loads the texts that wait from the registry. It marks what the
+// sessions show now as passed on, so nothing old goes out. Then it runs a
+// tick at once and one every interval, until ctx is cancelled. Then it
+// returns nil. Only main and the operator can run it.
 func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, open func() (channel.Channel, error)) error {
 	if a.from.kind.StartsOnlyWorkers() {
 		return fmt.Errorf("a %s can not run watch", a.from.kind)
 	}
 	w := newWatcher(a, log, open)
+	if err := w.loadWaiting(ctx); err != nil {
+		return err
+	}
 	w.markOld(ctx)
 	for {
 		w.tick(ctx)
@@ -119,7 +126,8 @@ func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, ope
 //  4. It starts the waiting jobs, like "regent job tick" does.
 //
 // An answer is passed on once. The registry keeps a marker of the last
-// one, so a new watcher does not send it again.
+// one, so a new watcher does not send it again. It keeps the texts that wait
+// too, so a new watcher still sends them.
 func (w *watcher) tick(ctx context.Context) {
 	live, err := w.a.store.List(ctx, false)
 	if err != nil {
@@ -211,6 +219,9 @@ func (w *watcher) userInput(ctx context.Context, s *registry.Session, prompts []
 		return
 	}
 	s.Driver = registry.DriverUser
+	if err := w.a.store.DropWaiting(ctx, s.ID); err != nil {
+		w.logf("%v", err)
+	}
 	delete(w.pending, s.ID)
 	w.logf("%s: the user typed in it, so regent stops driving it", s.ID)
 }
@@ -239,7 +250,31 @@ func (w *watcher) queue(ctx context.Context, s *registry.Session, text, marker s
 		s.Handled = marker
 		return
 	}
-	w.pending[s.ID] = append(w.pending[s.ID], &forward{from: *s, text: text, marker: marker})
+	// A gone session is not listed again, so the text waits in memory even
+	// when the registry fails.
+	id, err := w.a.store.AddWaiting(ctx, s.ID, text, marker)
+	if err != nil {
+		w.logf("%v", err)
+	}
+	w.pending[s.ID] = append(w.pending[s.ID], &forward{id: id, from: *s, text: text, marker: marker})
+}
+
+// loadWaiting adds the texts that wait in the registry, with each session as
+// the registry has it now.
+func (w *watcher) loadWaiting(ctx context.Context) error {
+	texts, err := w.a.store.Waiting(ctx)
+	if err != nil || len(texts) == 0 {
+		return err
+	}
+	all, err := w.a.store.List(ctx, true)
+	if err != nil {
+		return err
+	}
+	for _, t := range texts {
+		i := slices.IndexFunc(all, func(s registry.Session) bool { return s.ID == t.SessionID })
+		w.pending[t.SessionID] = append(w.pending[t.SessionID], &forward{id: t.ID, from: all[i], text: t.Text, marker: t.Marker})
+	}
+	return nil
 }
 
 // deliver sends the texts that wait, the oldest text of each session first.
@@ -282,7 +317,10 @@ func (w *watcher) deliver(ctx context.Context, live []registry.Session, away boo
 				f.retryAt = time.Now().Add(channelRetry)
 			}
 		}
-		if err == nil {
+		switch {
+		case err == nil && f.id != 0:
+			err = w.a.store.SentWaiting(ctx, f.id)
+		case err == nil:
 			err = w.a.store.SetHandled(ctx, f.from.ID, f.marker)
 		}
 		if err != nil {

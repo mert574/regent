@@ -220,6 +220,9 @@ func Open(path string) (*Store, error) {
 	if err == nil {
 		_, err = db.Exec(messagesSchema)
 	}
+	if err == nil {
+		_, err = db.Exec(waitingSchema)
+	}
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("open registry %s: %w", path, err)
