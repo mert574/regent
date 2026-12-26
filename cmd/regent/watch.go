@@ -148,10 +148,7 @@ func (w *watcher) tick(ctx context.Context) {
 		}
 	}
 
-	away := w.isAway(ctx)
-	if len(w.pending) > 0 {
-		w.deliver(ctx, live, away)
-	}
+	w.deliver(ctx, live, w.isAway(ctx))
 
 	jobs := *w.a
 	jobs.out = w.log
@@ -247,8 +244,12 @@ func (w *watcher) deliver(ctx context.Context, live []registry.Session, away boo
 		case found:
 			to = parent.ID
 			text := f.text
-			if parent.Kind == registry.KindMain {
-				text += "\n\n" + awayLine(away)
+			switch {
+			case parent.Kind != registry.KindMain:
+			case away:
+				text += "\n\nThe user is away. Ask with regent notify."
+			default:
+				text += "\n\nThe user is at the computer."
 			}
 			sender := *w.a
 			sender.from, sender.out = senderFor(f.from), io.Discard
@@ -309,14 +310,6 @@ func parentOf(s registry.Session, live []registry.Session) (parent registry.Sess
 		return registry.Session{}, false, skipped
 	}
 	return *main, true, skipped
-}
-
-// awayLine is the last line of a text for main.
-func awayLine(away bool) string {
-	if away {
-		return "The user is away. Ask with regent notify."
-	}
-	return "The user is at the computer."
 }
 
 // isAway reports whether the user is away and prints a line when that
