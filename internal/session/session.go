@@ -440,8 +440,8 @@ func (c *Control) choose(ctx context.Context, server, block string, p startupPro
 // needs a short wait before Enter.
 //
 // Send reads the screen first and types nothing unless the input line of the
-// CLI is empty. Otherwise it returns ErrInputBusy at once, so the text never
-// mixes with a line the user is still typing. The caller can try again later.
+// CLI is empty. Otherwise it returns ErrInputBusy at once. The caller can try
+// again later.
 // A screen that shows no input line, like a dialog, is ErrInputBusy too.
 //
 // Codex needs a pause between the text and the Enter. After that pause Send
