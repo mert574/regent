@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/mert574/regent/internal/channel"
 )
@@ -84,7 +83,7 @@ func TestReceiveKeepsOnlyTheAllowedUser(t *testing.T) {
 	if want := "/bot" + testToken + "/getUpdates"; first.path != want {
 		t.Errorf("path = %q, want %q", first.path, want)
 	}
-	if got := fmt.Sprint(first.params); got != "map[allowed_updates:[message] offset:0 timeout:50]" {
+	if got := fmt.Sprint(first.params); got != "map[allowed_updates:[message callback_query] offset:0 timeout:50]" {
 		t.Errorf("first call = %s", got)
 	}
 	// The last update is from another user. The offset moves past it too.
@@ -117,32 +116,65 @@ func TestReceiveConfirmsABatchBeforeItReturns(t *testing.T) {
 	}
 }
 
-func TestSendSplitsALongText(t *testing.T) {
-	c, calls := fakeAPI(t,
-		`{"ok":true,"result":{"message_id":100}}`,
-		`{"ok":true,"result":{"message_id":101}}`,
-		`{"ok":true,"result":{"message_id":102}}`)
-	// The x moves every é one byte, so byte 4096 is in the middle of a rune.
-	text := "x" + strings.Repeat("é", 5000)
+func TestReceiveTaps(t *testing.T) {
+	c, calls := fakeAPI(t, `{"ok":true,"result":[
+		{"update_id":20,"callback_query":{"id":"q1","from":{"id":999},"message":{"chat":{"id":999}},"data":"stop aaaaaa"}},
+		{"update_id":21,"callback_query":{"id":"q2","from":{"id":42},"message":{"chat":{"id":-100}},"data":"ls"}},
+		{"update_id":22,"callback_query":{"id":"q3","from":{"id":42},"message":{"chat":{"id":42}},"data":"read aaaaaa"}}
+	]}`, `{"ok":true,"result":true}`, `{"ok":true,"result":[]}`)
 
-	ids, err := c.Send(ctx, text)
+	got, err := c.Receive(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"100", "101", "102"}; !slices.Equal(ids, want) {
+	// The tap comes back as the command it stands for.
+	if want := []channel.Message{{Text: "read aaaaaa"}}; !slices.Equal(got, want) {
+		t.Errorf("messages = %+v, want %+v", got, want)
+	}
+
+	// Only the tap of the allowed user in his own chat gets an answer.
+	var paths []string
+	for _, call := range *calls {
+		paths = append(paths, strings.TrimPrefix(call.path, "/bot"+testToken+"/"))
+	}
+	if want := []string{"getUpdates", "answerCallbackQuery", "getUpdates"}; !slices.Equal(paths, want) {
+		t.Fatalf("calls = %v, want %v", paths, want)
+	}
+	if got := (*calls)[1].params["callback_query_id"]; got != "q3" {
+		t.Errorf("answered the tap %v, want q3", got)
+	}
+}
+
+// buttons is how the two actions of the Send tests look in a request.
+const buttons = "map[inline_keyboard:[[map[callback_data:read aaaaaa text:aaaaaa done]] [map[callback_data:ls text:Refresh]]]]"
+
+var actions = []channel.Action{{Label: "aaaaaa done", Text: "read aaaaaa"}, {Label: "Refresh", Text: "ls"}}
+
+func TestSendPutsTheButtonsUnderTheLastPart(t *testing.T) {
+	c, calls := fakeAPI(t,
+		`{"ok":true,"result":{"message_id":100}}`,
+		`{"ok":true,"result":{"message_id":101}}`)
+	text := strings.Repeat("line\n", 7000)
+
+	ids, err := c.Send(ctx, text, actions...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"100", "101"}; !slices.Equal(ids, want) {
 		t.Errorf("ids = %v, want %v", ids, want)
 	}
 
 	var joined strings.Builder
 	for i, call := range *calls {
-		if want := "/bot" + testToken + "/sendMessage"; call.path != want {
+		if want := "/bot" + testToken + "/sendRichMessage"; call.path != want {
 			t.Errorf("path = %q, want %q", call.path, want)
 		}
-		part, _ := call.params["text"].(string)
-		if len(part) > 4096 || !utf8.ValidString(part) {
-			t.Errorf("part %d has %d bytes, valid = %v", i, len(part), utf8.ValidString(part))
+		rich, _ := call.params["rich_message"].(map[string]any)
+		part, _ := rich["markdown"].(string)
+		if len(part) > 32768 || !strings.HasSuffix(part, "\n") {
+			t.Errorf("part %d has %d bytes and ends with %q, want a cut at a line break", i, len(part), part[len(part)-1:])
 		}
-		if len(call.params) != 2 || call.params["chat_id"] != float64(testUser) {
+		if len(rich) != 2 || rich["skip_entity_detection"] != true || call.params["chat_id"] != float64(testUser) {
 			t.Errorf("part %d has the wrong params: %v", i, slices.Sorted(maps.Keys(call.params)))
 		}
 		joined.WriteString(part)
@@ -150,15 +182,86 @@ func TestSendSplitsALongText(t *testing.T) {
 	if joined.String() != text {
 		t.Errorf("the parts do not add up to the text, %d bytes of %d", joined.Len(), len(text))
 	}
+	if first, last := (*calls)[0].params["reply_markup"], fmt.Sprint((*calls)[1].params["reply_markup"]); first != nil || last != buttons {
+		t.Errorf("buttons = %v and %v, want none and %v", first, last, buttons)
+	}
+}
+
+func TestSplit(t *testing.T) {
+	tests := []struct {
+		text string
+		want []string
+	}{
+		{"", nil},
+		{"abcd", []string{"abcd"}},
+		{"ab\ncd\nef", []string{"ab\n", "cd\n", "ef"}},
+		// A part with no line break is cut between two runes.
+		{"aéééb", []string{"aé", "éé", "b"}},
+	}
+	for _, tt := range tests {
+		if got := split(tt.text, 4); !slices.Equal(got, tt.want) {
+			t.Errorf("split(%q, 4) = %q, want %q", tt.text, got, tt.want)
+		}
+	}
+}
+
+func TestSendFallsBackToAPlainMessage(t *testing.T) {
+	c, calls := fakeAPI(t,
+		`{"ok":false,"error_code":400,"description":"Bad Request: any reason"}`,
+		`{"ok":true,"result":{"message_id":7}}`)
+
+	ids, err := c.Send(ctx, "| a | b |", actions...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"7"}; !slices.Equal(ids, want) {
+		t.Errorf("ids = %v, want %v", ids, want)
+	}
+	plain := (*calls)[1]
+	if want := "/bot" + testToken + "/sendMessage"; plain.path != want {
+		t.Errorf("path = %q, want %q", plain.path, want)
+	}
+	if plain.params["text"] != "| a | b |" || fmt.Sprint(plain.params["reply_markup"]) != buttons {
+		t.Errorf("plain message = %v, want the same text and buttons", plain.params)
+	}
 }
 
 func TestAPIErrorShowsTheDescription(t *testing.T) {
-	c, _ := fakeAPI(t, `{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`)
+	c, _ := fakeAPI(t,
+		`{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`,
+		`{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`)
 
 	_, err := c.Send(ctx, "hello")
 
-	if err == nil || err.Error() != "telegram sendMessage: Bad Request: chat not found" {
-		t.Errorf("error = %v", err)
+	want := "telegram sendRichMessage: Bad Request: chat not found\ntelegram sendMessage: Bad Request: chat not found"
+	if err == nil || err.Error() != want {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+}
+
+func TestSendRefusesALongAction(t *testing.T) {
+	c, calls := fakeAPI(t)
+	long := channel.Action{Label: "Fix", Text: strings.Repeat("x", 65)}
+
+	ids, err := c.Send(ctx, "hello", channel.Action{Label: "Read", Text: "read aaaaaa"}, long)
+
+	if err == nil || !strings.Contains(err.Error(), "the limit is 64") || ids != nil || len(*calls) != 0 {
+		t.Errorf("ids %v, error %v, calls %d, want an error that names the limit and no call", ids, err, len(*calls))
+	}
+}
+
+func TestSetMenu(t *testing.T) {
+	c, calls := fakeAPI(t, `{"ok":true,"result":true}`)
+
+	if err := c.SetMenu(ctx, channel.Action{Label: "List the sessions", Text: "ls"}); err != nil {
+		t.Fatal(err)
+	}
+	got := (*calls)[0]
+	if want := "/bot" + testToken + "/setMyCommands"; got.path != want {
+		t.Errorf("path = %q, want %q", got.path, want)
+	}
+	if got := fmt.Sprint(got.params); got != "map[commands:[map[command:ls description:List the sessions]]]" {
+		t.Errorf("params = %s", got)
 	}
 }
 
@@ -173,7 +276,8 @@ func TestErrorsNeverHaveTheToken(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%s: no error", name)
 		}
-		if text := err.Error(); !strings.HasPrefix(text, "telegram sendMessage: ") || strings.Contains(text, "test-token") {
+		// A network error gets no second try as plain text.
+		if text := err.Error(); !strings.HasPrefix(text, "telegram sendRichMessage: ") || strings.Contains(text, "sendMessage") || strings.Contains(text, "test-token") {
 			t.Errorf("%s: error %q", name, text)
 		}
 	}

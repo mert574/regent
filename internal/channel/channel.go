@@ -16,15 +16,32 @@ type Message struct {
 	Text string
 }
 
+// Action is a choice the user can tap in place of typing a text.
+type Action struct {
+	// Label is what the user sees.
+	Label string
+	// Text is what the tap sends. Receive returns it as the Text of a
+	// Message, the same as when the user types it. A tap in the menu of
+	// SetMenu can put a "/" in front.
+	Text string
+}
+
 // Channel sends texts to one user and receives the messages of that user.
 type Channel interface {
-	// Send sends text to the user. A channel splits a text that is too long
-	// for one message. Send returns the id of every message that went out,
-	// also when it returns an error for a later one.
-	Send(ctx context.Context, text string) ([]string, error)
+	// Send sends text to the user with a button for each action under it.
+	// The text is GitHub Flavored Markdown, so lines with no empty line
+	// between them make one paragraph. A channel splits a text that is too
+	// long for one message and puts the buttons under the last part. Send
+	// returns the id of every message that went out, also when a later part
+	// fails.
+	Send(ctx context.Context, text string, actions ...Action) ([]string, error)
 	// Receive waits for new messages and returns them oldest first. It
-	// returns only messages of the user the channel is for and it returns
-	// each message at most once. When the wait ends with nothing new it
+	// returns only messages of the user the channel is for. It returns each
+	// message only once. A tap on a button comes back as a Message with the Text of
+	// its action and no ReplyTo. When the wait ends with nothing new, Receive
 	// returns no messages and no error.
 	Receive(ctx context.Context) ([]Message, error)
+	// SetMenu sets the actions the user can reach at any time without
+	// typing. They take the place of the menu that was set before.
+	SetMenu(ctx context.Context, actions ...Action) error
 }

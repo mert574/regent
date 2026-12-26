@@ -20,12 +20,29 @@ type fakeChannel struct {
 	onEmpty  func()              // runs when Receive has no batch left
 	sendErr  error               // Send returns it together with the id
 	sent     []string
+	buttons  []string // the actions under every sent text, see buttonsText
+	menu     []channel.Action
 }
 
 // Send gives the first text the id "m1", the second one "m2" and so on.
-func (f *fakeChannel) Send(_ context.Context, text string) ([]string, error) {
+func (f *fakeChannel) Send(_ context.Context, text string, actions ...channel.Action) ([]string, error) {
 	f.sent = append(f.sent, text)
+	f.buttons = append(f.buttons, buttonsText(actions))
 	return []string{fmt.Sprintf("m%d", len(f.sent))}, f.sendErr
+}
+
+func (f *fakeChannel) SetMenu(_ context.Context, actions ...channel.Action) error {
+	f.menu = actions
+	return nil
+}
+
+// buttonsText writes actions as "Label=Text" with ", " between them.
+func buttonsText(actions []channel.Action) string {
+	var parts []string
+	for _, a := range actions {
+		parts = append(parts, a.Label+"="+a.Text)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func (f *fakeChannel) Receive(ctx context.Context) ([]channel.Message, error) {
