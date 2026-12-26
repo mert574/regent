@@ -325,6 +325,31 @@ func TestWatchSkipsAParentTheUserDrives(t *testing.T) {
 	}
 }
 
+// A registry from before the watcher has answers that went out already.
+func TestWatchSendsNothingOld(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindLead, ""), watched("cccccc", registry.KindWorker, "aaaaaa"))
+	e.state("aaaaaa", session.StateDone)
+	e.state("bbbbbb", session.StateError)
+	e.state("cccccc", session.StateWorking)
+	e.answer("aaaaaa", "DONE: an old job")
+	w, _ := e.watcher()
+
+	w.markOld(ctx)
+	w.tick(ctx)
+	if len(e.ch.sent) != 0 || len(e.fake.sent) != 0 {
+		t.Fatalf("sent %q and %+v, want nothing", e.ch.sent, e.fake.sent)
+	}
+
+	// A new answer still goes out.
+	e.state("cccccc", session.StateDone)
+	e.answer("cccccc", "DONE: new")
+	w.tick(ctx)
+	if len(e.fake.sent) != 1 || e.fake.sent[0].text != "DONE: new" {
+		t.Errorf("sent %+v", e.fake.sent)
+	}
+}
+
 func TestWatchIsForMain(t *testing.T) {
 	e := newEnv(t)
 	lead := watched("aaaaaa", registry.KindLead, "")

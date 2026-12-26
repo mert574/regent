@@ -74,13 +74,15 @@ func newWatcher(a *app, log io.Writer, open func() (channel.Channel, error)) *wa
 	return &watcher{a: a, log: log, open: open, peers: tailscalePeers, seen: map[string]session.Status{}, pending: map[string][]*forward{}}
 }
 
-// watch runs a tick at once and then one every interval, until ctx is
+// watch marks what the sessions show now as passed on, so nothing old goes
+// out. Then it runs a tick at once and one every interval, until ctx is
 // cancelled. Then it returns nil. Only main and the operator can run it.
 func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, open func() (channel.Channel, error)) error {
 	if a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker {
 		return fmt.Errorf("a %s can not run watch", a.from.kind)
 	}
 	w := newWatcher(a, log, open)
+	w.markOld(ctx)
 	for {
 		w.tick(ctx)
 		select {
@@ -171,13 +173,7 @@ func (w *watcher) changed(ctx context.Context, s *registry.Session) {
 		}
 		w.userInput(ctx, s, answer.Prompts)
 		if s.State == session.StateDone && answer.Text != "" {
-			// The same text can answer two prompts, like "ok". The time of the
-			// last prompt tells the two apart.
-			key := answer.Text
-			if n := len(answer.Prompts); n > 0 {
-				key = answer.Prompts[n-1].At.UTC().Format(time.RFC3339Nano) + " " + key
-			}
-			w.queue(s, answer.Text, "answer:"+hash(key))
+			w.queue(s, answer.Text, answerMarker(answer))
 		}
 	case session.StateError:
 		w.queue(s, fmt.Sprintf("Session %s reported an error. Look at it in Rex.", s.ID), "error")
@@ -384,10 +380,48 @@ func tailscalePeers(ctx context.Context) (map[string]bool, error) {
 	return online, nil
 }
 
-// hash returns a short hash of text for a marker.
-func hash(text string) string {
-	sum := sha256.Sum256([]byte(text))
-	return hex.EncodeToString(sum[:8])
+// answerMarker returns the marker of an answer. The same text can answer two
+// prompts, like "ok", so the time of the last prompt is part of it.
+func answerMarker(answer session.Answer) string {
+	key := answer.Text
+	if n := len(answer.Prompts); n > 0 {
+		key = answer.Prompts[n-1].At.UTC().Format(time.RFC3339Nano) + " " + key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "answer:" + hex.EncodeToString(sum[:8])
+}
+
+// markOld gives every live session that has no marker yet the marker of
+// what it shows now, without sending anything. That is the marker of its
+// last answer when it is done and the error marker when it is in error. So
+// a first watch on a registry from before the watcher sends nothing old.
+func (w *watcher) markOld(ctx context.Context) {
+	live, err := w.a.store.List(ctx, false)
+	if err == nil {
+		_, err = w.a.refreshStates(ctx, live)
+	}
+	if err != nil {
+		w.logf("%v", err)
+		return
+	}
+	for _, s := range live {
+		marker := ""
+		switch {
+		case s.Handled != "":
+		case s.State == session.StateError:
+			marker = "error"
+		case s.State == session.StateDone:
+			if answer, err := w.a.lastAnswer(ctx, s); err == nil {
+				marker = answerMarker(answer)
+			}
+		}
+		if marker == "" {
+			continue
+		}
+		if err := w.a.store.SetHandled(ctx, s.ID, marker); err != nil {
+			w.logf("%v", err)
+		}
+	}
 }
 
 // logf prints one line to the log of the watcher.
