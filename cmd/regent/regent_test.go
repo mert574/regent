@@ -829,7 +829,7 @@ func TestRead(t *testing.T) {
 		t.Errorf("output = %q", out)
 	}
 	// The first read has to find the session, so it skips the ids of the others.
-	want := session.ReadRequest{Server: personalServer, Provider: session.Codex, Folder: "/src/app", StartedAt: saved.CreatedAt, TakenIDs: []string{other.CLISessionID}}
+	want := session.ReadRequest{Server: personalServer, Provider: session.Codex, Folder: "/src/app", StartedAt: saved.CreatedAt, TakenIDs: []string{other.CLISessionID}, AwaitEnd: turnEndTimeout}
 	if got := e.fake.readReqs[0]; !reflect.DeepEqual(got, want) {
 		t.Errorf("request = %+v, want %+v", got, want)
 	}
@@ -840,6 +840,12 @@ func TestRead(t *testing.T) {
 	e.mustRun("read", "aaaaaa")
 	if got := e.fake.readReqs[1].CLISessionID; got != e.fake.answer.CLISessionID {
 		t.Errorf("second read asked with the id %q, want the saved one", got)
+	}
+
+	// Only a done session waits for the end of its turn.
+	e.mustRun("read", "bbbbbb")
+	if got := e.fake.readReqs[2].AwaitEnd; got != 0 {
+		t.Errorf("read of a stopped session waits %v", got)
 	}
 
 	e.fake.answer, e.fake.answerErr = session.Answer{}, session.ErrNoAnswer

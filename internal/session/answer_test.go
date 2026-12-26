@@ -181,6 +181,75 @@ func TestLastAnswerNoAnswerYet(t *testing.T) {
 	}
 }
 
+// Rex can report done before the CLI writes the end of the turn. The first
+// copy then has the middle of the turn and every later copy has all of it.
+func TestLastAnswerAwaitsTheTurnEnd(t *testing.T) {
+	claudeName := ".claude/projects/-work-project/" + claudeID + ".jsonl"
+	codexName, codexMeta := rollout(codexID, "/private/tmp/app", codexStart)
+	claudeText := func(text string) string {
+		return `{"type":"assistant","isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"` + text + `"}]}}` + "\n"
+	}
+	codexText := func(text string) string {
+		return `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` + text + `"}]}}` + "\n"
+	}
+	claudePrompt := `{"type":"user","isSidechain":false,"origin":{"kind":"human"},"message":{"role":"user","content":"run the tests"}}` + "\n"
+	claudeEnd := `{"type":"system","subtype":"turn_duration","durationMs":4000}` + "\n"
+	codexPrompt := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"run the tests"}]}}` + "\n"
+	codexStarted := `{"type":"event_msg","payload":{"type":"task_started"}}` + "\n"
+	codexEnd := `{"type":"event_msg","payload":{"type":"task_complete"}}` + "\n"
+
+	claudeMid := claudePrompt + claudeText("first answer") + claudeEnd + claudePrompt + claudeText("Running the tests now.")
+	codexMid := codexMeta + codexStarted + codexPrompt + codexText("first answer") + codexEnd + codexStarted + codexPrompt
+	cases := []struct {
+		name          string
+		file          string
+		before, after string
+		req           ReadRequest
+		want          string
+		wantSleeps    int
+	}{
+		{"claude", claudeName, claudeMid, claudeMid + claudeText("All pass.") + claudeEnd,
+			ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 10 * time.Second}, "All pass.", 1},
+		{"codex found by folder", codexName, codexMid, codexMid + codexText("All pass.") + codexEnd,
+			ReadRequest{Provider: Codex, Folder: "/tmp/app", StartedAt: codexStart, AwaitEnd: 10 * time.Second}, "All pass.", 1},
+		{"no text before the end", claudeName, claudePrompt, claudePrompt + claudeText("All pass.") + claudeEnd,
+			ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 10 * time.Second}, "All pass.", 1},
+		{"the end never comes", claudeName, claudeMid, claudeMid,
+			ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 2 * time.Second}, "Running the tests now.", 4},
+		{"no wait asked", claudeName, claudeMid, claudeMid + claudeText("All pass.") + claudeEnd,
+			ReadRequest{Provider: Claude, CLISessionID: claudeID}, "Running the tests now.", 0},
+	}
+	for _, tc := range cases {
+		f := &fakeRex{remote: map[string]string{tc.file: tc.before}}
+		c := f.control()
+		sleeps := 0
+		c.sleep = func(_ context.Context, d time.Duration) error {
+			if d != pollInterval {
+				t.Fatalf("%s: slept %v", tc.name, d)
+			}
+			sleeps++
+			f.remote[tc.file] = tc.after
+			return nil
+		}
+		got, err := c.LastAnswer(context.Background(), tc.req)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got.Text != tc.want || sleeps != tc.wantSleeps {
+			t.Fatalf("%s: got %q after %d sleeps", tc.name, got.Text, sleeps)
+		}
+		// Every copy after the first one asks for the transcript by its id.
+		poll := ":.claude/projects/*/" + claudeID + ".jsonl"
+		if tc.req.Provider == Codex {
+			poll = ":.codex/sessions/*/*/*/rollout-*-" + codexID + ".jsonl"
+		}
+		last := f.calls[len(f.calls)-1]
+		if tc.wantSleeps > 0 {
+			wantCall(t, last, "cp", poll, copyDir(last)+"/")
+		}
+	}
+}
+
 // The fixtures have the shapes of real transcripts with a launch prompt, a
 // typed message, a tagged one, a /goal with its continuation, a tagged paste
 // and a paste.
