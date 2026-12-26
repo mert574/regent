@@ -1,8 +1,9 @@
 // Package session starts Claude Code and Codex sessions inside Rex and steers
 // them from the outside.
 //
-// Rex is a terminal multiplexer. Every session started here is one Rex session
-// with one terminal block. The CLI runs in that block. A Control starts the
+// Rex is a terminal multiplexer. Every session started here is one terminal
+// block in a Rex session of its own or in a new tab of a Rex session that
+// already runs. The CLI runs in that block. A Control starts the
 // CLI, types into it, reads its screen, its state and its last answer and
 // kills it.
 //
@@ -75,8 +76,23 @@ type Status struct {
 type StartRequest struct {
 	// Server is the Rex server to start the session on.
 	Server string
-	// Label is the name of the new Rex session.
+	// UniqueLabel is a label that no other Rex session or window on the
+	// server has, like "regent-abc123". The new session or tab has this
+	// label until Rex reports it made it. A failed start then closes what
+	// has this label, so it never touches another session. It is required.
+	UniqueLabel string
+	// Label is the label the Rex session gets once it runs. It is not used
+	// when the CLI opens as a tab in ParentSession. Empty keeps UniqueLabel.
 	Label string
+	// Window is the label of the window the CLI runs in. For a tab it is
+	// the label of the tab. Empty leaves the choice to Rex.
+	Window string
+	// ParentSession is the id of a Rex session on Server. When it is set,
+	// the CLI opens as a new tab in that session, and the tab does not take
+	// the keyboard from the window the user types in. When that session no
+	// longer exists, Create makes a new session as if ParentSession were
+	// empty.
+	ParentSession string
 	// Folder is the working directory of the CLI. Create tells Codex to trust
 	// it.
 	Folder string
@@ -97,8 +113,13 @@ type StartRequest struct {
 
 // Created is the result of Create.
 type Created struct {
-	// RexSession is the id of the Rex session. Pass it to Stop.
+	// RexSession is the id of the Rex session. For a tab it is the id of
+	// the parent session. Pass it to Stop.
 	RexSession string
+	// RexWindow is the id of the tab the CLI runs in when Create opened one
+	// in StartRequest.ParentSession. It is empty when the CLI has a Rex
+	// session of its own. Pass it to Stop.
+	RexWindow string
 	// RexBlock is the id of the terminal block the CLI runs in. Pass it to
 	// AwaitReady, Send, Status and Transcript.
 	RexBlock string
@@ -106,6 +127,10 @@ type Created struct {
 	// a new one from Create. Codex makes its own id later, so for Codex it
 	// is empty. LastAnswer finds it.
 	CLISessionID string
+	// LabelErr says why the session or the tab kept StartRequest.UniqueLabel
+	// and did not get its readable label. It is nil when the rename worked.
+	// The CLI runs either way.
+	LabelErr error
 }
 
 // ReadRequest names the session that LastAnswer reads.
@@ -195,17 +220,20 @@ func New(rexBin string) *Control {
 	return &Control{rex: rex.New(rexBin), sleep: sleep}
 }
 
-// Create runs the CLI of req.Provider in a new Rex session and returns at
-// once. The CLI is still starting at that point. Call AwaitReady next.
+// Create runs the CLI of req.Provider in a new Rex session, or in a new tab
+// of req.ParentSession, and returns at once. The CLI is still starting at
+// that point. Call AwaitReady next.
 //
 // Claude runs without its question dialog, so it asks its questions as plain
 // text. Codex is told to trust req.Folder for this run and to skip its update
 // check. That saves nothing on the machine.
 //
-// When Rex reports a failure, the session may exist anyway. Create then makes
-// one try to kill a session with the label of the request.
+// When Rex reports a failure, the session or the tab may exist anyway. Create
+// then makes one try to close what has req.UniqueLabel.
 func (c *Control) Create(ctx context.Context, req StartRequest) (Created, error) {
 	switch {
+	case req.UniqueLabel == "":
+		return Created{}, errors.New("the start request has no unique label")
 	case strings.HasPrefix(req.Prompt, "-"):
 		return Created{}, errors.New(`prompt must not start with "-", because the CLI would read it as a flag`)
 	case req.Prompt != "" && !strings.ContainsFunc(req.Prompt, unicode.IsSpace):
@@ -235,17 +263,52 @@ func (c *Control) Create(ctx context.Context, req StartRequest) (Created, error)
 		command = append(command, req.Prompt)
 	}
 
-	created, err := c.rex.NewSession(ctx, req.Server, req.Label, req.Folder, req.Env, command)
-	if err != nil {
-		// The kill has to run when ctx is cancelled too.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
-		defer cancel()
-		if killErr := c.Stop(ctx, req.Server, req.Label); killErr != nil {
-			err = errors.Join(err, fmt.Errorf("killing Rex session %s: %w", req.Label, killErr))
+	if req.ParentSession != "" {
+		created, err := c.createTab(ctx, req, command)
+		// A parent session that is gone made nothing, so a new session is safe.
+		if !errors.Is(err, rex.ErrNotFound) {
+			created.CLISessionID = cliSessionID
+			return created, err
 		}
+	}
+	created, err := c.rex.NewSession(ctx, req.Server, req.UniqueLabel, req.Window, req.Folder, req.Env, command)
+	if err != nil {
+		return Created{}, c.cleanUp(ctx, req.Server, err, req.UniqueLabel, "")
+	}
+	var labelErr error
+	if req.Label != "" {
+		labelErr = c.rex.RenameSession(ctx, req.Server, created.ID, req.Label)
+	}
+	return Created{RexSession: created.ID, RexBlock: created.Block, CLISessionID: cliSessionID, LabelErr: labelErr}, nil
+}
+
+// createTab runs command in a new tab of req.ParentSession. A parent session
+// that does not exist is rex.ErrNotFound.
+func (c *Control) createTab(ctx context.Context, req StartRequest, command []string) (Created, error) {
+	tab, err := c.rex.NewWindow(ctx, req.Server, req.ParentSession, req.UniqueLabel, req.Folder, req.Env, command)
+	if errors.Is(err, rex.ErrNotFound) {
 		return Created{}, err
 	}
-	return Created{RexSession: created.ID, RexBlock: created.Block, CLISessionID: cliSessionID}, nil
+	if err != nil {
+		return Created{}, c.cleanUp(ctx, req.Server, err, req.ParentSession, req.UniqueLabel)
+	}
+	var labelErr error
+	if req.Window != "" {
+		labelErr = c.rex.RenameWindow(ctx, req.Server, tab.ID, tab.Window, req.Window)
+	}
+	return Created{RexSession: tab.ID, RexWindow: tab.Window, RexBlock: tab.Block, LabelErr: labelErr}, nil
+}
+
+// cleanUp stops what a failed start may have made and returns err with the
+// error of the stop added. The arguments name it as for Stop.
+func (c *Control) cleanUp(ctx context.Context, server string, err error, rexSession, rexWindow string) error {
+	// The stop has to run when ctx is cancelled too.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
+	defer cancel()
+	if stopErr := c.Stop(ctx, server, rexSession, rexWindow); stopErr != nil {
+		return errors.Join(err, fmt.Errorf("closing what the failed start made: %w", stopErr))
+	}
+	return err
 }
 
 // AwaitReady waits until the CLI in block is up. It returns the state of the
@@ -425,10 +488,17 @@ func (c *Control) Ping(ctx context.Context, server string) error {
 	return c.rex.Ping(ctx, server)
 }
 
-// Stop kills the Rex session and the CLI in it. Stopping a session that is
-// already gone is not an error.
-func (c *Control) Stop(ctx context.Context, server, rexSession string) error {
-	err := c.rex.Kill(ctx, server, rexSession)
+// Stop ends the CLI. With an empty rexWindow it kills the Rex session and
+// every tab in it. With a rexWindow it closes only that tab of rexSession.
+// Use the RexSession and RexWindow of Created. Stopping a session or a tab
+// that is already gone is not an error.
+func (c *Control) Stop(ctx context.Context, server, rexSession, rexWindow string) error {
+	var err error
+	if rexWindow != "" {
+		err = c.rex.CloseWindow(ctx, server, rexSession, rexWindow)
+	} else {
+		err = c.rex.Kill(ctx, server, rexSession)
+	}
 	if errors.Is(err, rex.ErrNotFound) {
 		return nil
 	}

@@ -72,7 +72,7 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 		if holder != "" {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
 			defer cancel()
-			c.Stop(ctx, req.Server, holder)
+			c.Stop(ctx, req.Server, holder, "")
 		}
 	}()
 	copyFiles := func(pattern string) error {
@@ -81,7 +81,7 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 			return err
 		}
 		// sleep ends the session on its own if the kill fails.
-		created, err := c.rex.NewSession(ctx, req.Server, "regent-copy-"+newUUID()[:8], "", nil, []string{"sleep", "600"})
+		created, err := c.rex.NewSession(ctx, req.Server, "regent-copy-"+newUUID()[:8], "", "", nil, []string{"sleep", "600"})
 		if err != nil {
 			return fmt.Errorf("opening a Rex session for the copy: %w", err)
 		}

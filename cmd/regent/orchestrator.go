@@ -50,6 +50,7 @@ func (a *app) orchestrator(ctx context.Context) error {
 		provider: o.Provider,
 		folder:   o.Folder,
 		kind:     string(registry.KindMain),
+		name:     "orchestrator",
 		model:    o.Model,
 		brief:    brief,
 	})

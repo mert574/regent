@@ -109,14 +109,16 @@ func (f *fakeControl) LastAnswer(_ context.Context, req session.ReadRequest) (se
 	return f.answer, f.answerErr
 }
 
-func (f *fakeControl) Stop(ctx context.Context, server, rexSession string) error {
+// Stop notes "SERVER SESSION" for a kill and "SERVER SESSION WINDOW" for a
+// tab that closes.
+func (f *fakeControl) Stop(ctx context.Context, server, rexSession, rexWindow string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if f.down[server] {
 		return errors.New("host does not answer")
 	}
-	f.stopped = append(f.stopped, server+" "+rexSession)
+	f.stopped = append(f.stopped, strings.TrimSpace(server+" "+rexSession+" "+rexWindow))
 	return nil
 }
 
@@ -257,7 +259,7 @@ func lines(out string) []string {
 func table(t *testing.T, out string) map[string][]string {
 	t.Helper()
 	all := lines(out)
-	if want := "ID HOST PROVIDER KIND STATE DRIVER PARENT FOLDER CHANGED"; all[0] != want {
+	if want := "ID NAME HOST PROVIDER KIND STATE DRIVER PARENT FOLDER CHANGED"; all[0] != want {
 		t.Fatalf("header = %q, want %q", all[0], want)
 	}
 	rows := map[string][]string{}
@@ -289,6 +291,7 @@ func TestStart(t *testing.T) {
 		Folder:       "/src/app",
 		Provider:     "claude",
 		Model:        "fable",
+		Name:         "fix-the-bug",
 		RexSession:   "session:1",
 		RexBlock:     "block:1",
 		CLISessionID: "0b8e5c0e-1111-4222-8333-444455556666",
@@ -304,7 +307,8 @@ func TestStart(t *testing.T) {
 	}
 
 	req := e.fake.createReqs[0]
-	if req.Server != workServer || req.Label != "regent-"+id || req.Folder != "/src/app" || req.Provider != session.Claude || req.Model != "fable" {
+	if req.Server != workServer || req.UniqueLabel != "regent-"+id || req.Label != "fix-the-bug" || req.Window != "worker: fix-the-bug" ||
+		req.ParentSession != "" || req.Folder != "/src/app" || req.Provider != session.Claude || req.Model != "fable" {
 		t.Errorf("request = %+v", req)
 	}
 	if len(got.Token) != 32 || len(req.Env) != 1 || req.Env["REGENT_SENDER"] != got.Token {
@@ -322,6 +326,80 @@ func TestStart(t *testing.T) {
 	}
 	if !strings.HasPrefix(req.Prompt, "[main] ") || !strings.HasSuffix(req.Prompt, "fix the bug") || strings.Contains(req.Prompt, "{{") {
 		t.Errorf("prompt = %q", req.Prompt)
+	}
+}
+
+func TestStartWorkerOpensATabNextToItsParent(t *testing.T) {
+	e := newEnv(t)
+	lead := row("aaaaaa", "work", "working")
+	lead.Kind = registry.KindLead
+	lead.Name = "slack-mentions"
+	lead.Token = "the-token-of-the-lead"
+	e.seed(lead)
+	e.sender = lead.Token
+	e.fake.created = session.Created{RexSession: "session:aaaaaa", RexWindow: "window:w2", RexBlock: "block:2"}
+
+	out := e.mustRun("start", "--host", "work", "--provider", "claude", "--model", "opus", "--folder", "/src/app", "--name", "fix-login", "fix it")
+
+	req := e.fake.createReqs[0]
+	if req.ParentSession != "session:aaaaaa" || req.Window != "worker: fix-login" {
+		t.Errorf("request = %+v, want a tab in the session of the lead", req)
+	}
+	if got := e.get(strings.Fields(out)[0]); got.Name != "fix-login" || got.RexSession != "session:aaaaaa" || got.RexWindow != "window:w2" {
+		t.Errorf("saved %+v", got)
+	}
+
+	// On another host the worker gets a session of its own with the name of the lead.
+	e.fake.created = session.Created{RexSession: "session:3", RexBlock: "block:3"}
+	e.mustRun("start", "--host", "personal", "--provider", "codex", "--folder", "/src/app", "run the tests")
+
+	req = e.fake.createReqs[1]
+	if req.ParentSession != "" || req.Label != "slack-mentions" || req.Window != "worker: run-the-tests" {
+		t.Errorf("request = %+v, want a session labelled with the name of the lead", req)
+	}
+	if got := e.newest(); got.Name != "run-the-tests" || got.RexWindow != "" {
+		t.Errorf("saved %+v", got)
+	}
+}
+
+// A failed start of a tab must not kill the session of the parent.
+func TestStartClosesOnlyTheTabWhenItFails(t *testing.T) {
+	e := newEnv(t)
+	lead := row("aaaaaa", "personal", "working")
+	lead.Kind = registry.KindLead
+	lead.Token = "the-token-of-the-lead"
+	e.seed(lead)
+	e.sender = lead.Token
+	e.fake.created = session.Created{RexSession: "session:aaaaaa", RexWindow: "window:w2", RexBlock: "block:2"}
+	e.fake.ready = session.Status{State: session.StateStarting}
+
+	_, stderr, code := e.regent("start", "--host", "personal", "--provider", "codex", "--folder", "/src/app", "--goal", "tests pass", "run the tests")
+
+	if code != 1 || !strings.Contains(stderr, "the goal and the first message were not sent") {
+		t.Fatalf("exit %d, stderr %q", code, stderr)
+	}
+	if want := []string{personalServer + " session:aaaaaa window:w2"}; !slices.Equal(e.fake.stopped, want) {
+		t.Errorf("stopped = %v, want %v", e.fake.stopped, want)
+	}
+	if got := e.get("aaaaaa").State; got != "working" {
+		t.Errorf("lead state = %q, want working", got)
+	}
+}
+
+func TestSlug(t *testing.T) {
+	tests := map[string]string{
+		"Fix the login page!":                    "fix-the-login-page",
+		"  watch #general for mentions, daily":   "watch-general-for-mentions",
+		"refactor internationalization-handling": "refactor-internationalization",
+		"supercalifragilisticexpialidocious-x":   "supercalifragilisticexpialidoc",
+		"Überprüfe die Tests":                    "berpr-fe-die-tests",
+		"日本語":                                    "",
+		"":                                       "",
+	}
+	for text, want := range tests {
+		if got := slug(text); got != want {
+			t.Errorf("slug(%q) = %q, want %q", text, got, want)
+		}
 	}
 }
 
@@ -654,6 +732,7 @@ func TestLs(t *testing.T) {
 	blocked.BlockedKind = "permission"
 	child := row("eeeeee", "work", "idle")
 	child.ParentID = "aaaaaa"
+	child.Name = "fix-login"
 	e.seed(
 		row("aaaaaa", "work", "working"),
 		blocked,
@@ -671,10 +750,10 @@ func TestLs(t *testing.T) {
 	rows := table(t, e.mustRun("ls"))
 
 	wantRows := map[string]string{
-		"aaaaaa": "aaaaaa work claude worker done hub - /src/app",
-		"bbbbbb": "bbbbbb personal codex worker blocked:permission? hub - /src/app",
-		"cccccc": "cccccc work claude worker gone hub - /src/app",
-		"eeeeee": "eeeeee work claude worker idle hub aaaaaa /src/app",
+		"aaaaaa": "aaaaaa - work claude worker done hub - /src/app",
+		"bbbbbb": "bbbbbb - personal codex worker blocked:permission? hub - /src/app",
+		"cccccc": "cccccc - work claude worker gone hub - /src/app",
+		"eeeeee": "eeeeee fix-login work claude worker idle hub aaaaaa /src/app",
 	}
 	if len(rows) != len(wantRows) {
 		t.Errorf("rows = %v", rows)
@@ -712,7 +791,7 @@ func TestLs(t *testing.T) {
 	}
 
 	rows = table(t, e.mustRun("ls", "-a"))
-	if len(rows) != 5 || rows["cccccc"][4] != "gone" || rows["dddddd"][4] != "stopped" {
+	if len(rows) != 5 || rows["cccccc"][5] != "gone" || rows["dddddd"][5] != "stopped" {
 		t.Errorf("ls -a rows = %v", rows)
 	}
 }
@@ -1004,6 +1083,41 @@ func TestStop(t *testing.T) {
 		t.Errorf("stopped = %v, want %v", e.fake.stopped, want)
 	}
 	for id, want := range map[string]string{"aaaaaa": "stopped", "bbbbbb": "stopped", "cccccc": "working"} {
+		if got := e.get(id).State; got != want {
+			t.Errorf("%s state = %q, want %q", id, got, want)
+		}
+	}
+}
+
+func TestStopTabs(t *testing.T) {
+	e := newEnv(t)
+	tab := func(id, host, rexSession string) registry.Session {
+		s := row(id, host, "working")
+		s.RexSession, s.RexWindow = rexSession, "window:"+id
+		return s
+	}
+	e.seed(
+		row("aaaaaa", "work", "working"),
+		tab("bbbbbb", "work", "session:aaaaaa"),
+		tab("cccccc", "work", "session:aaaaaa"),
+		row("dddddd", "work", "working"),
+		tab("eeeeee", "personal", "session:aaaaaa"), // same Rex id on another server
+		tab("ffffff", "work", "session:dddddd"),
+	)
+
+	// A tab closes alone.
+	if out := e.mustRun("stop", "cccccc"); out != "cccccc stopped\n" {
+		t.Errorf("output = %q", out)
+	}
+	// An owner takes the tabs in its Rex session with it.
+	if out := e.mustRun("stop", "aaaaaa"); out != "aaaaaa stopped\nbbbbbb stopped\n" {
+		t.Errorf("output = %q", out)
+	}
+
+	if want := []string{workServer + " session:aaaaaa window:cccccc", workServer + " session:aaaaaa"}; !slices.Equal(e.fake.stopped, want) {
+		t.Errorf("stopped = %v, want %v", e.fake.stopped, want)
+	}
+	for id, want := range map[string]string{"bbbbbb": "stopped", "dddddd": "working", "eeeeee": "working", "ffffff": "working"} {
 		if got := e.get(id).State; got != want {
 			t.Errorf("%s state = %q, want %q", id, got, want)
 		}

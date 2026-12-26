@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"errors"
@@ -26,7 +27,7 @@ import (
 const usage = `regent starts and steers AI coding sessions through Rex.
 
 Usage:
-  regent start --host H --provider claude|codex --folder DIR [--kind worker] [--goal COND] [--model NAME] BRIEF...
+  regent start --host H --provider claude|codex --folder DIR [--kind worker] [--name NAME] [--goal COND] [--model NAME] BRIEF...
   regent ls [-a]
   regent hosts
   regent read ID
@@ -109,7 +110,7 @@ type control interface {
 	Status(ctx context.Context, server, block string) (session.Status, error)
 	Ping(ctx context.Context, server string) error
 	LastAnswer(ctx context.Context, req session.ReadRequest) (session.Answer, error)
-	Stop(ctx context.Context, server, rexSession string) error
+	Stop(ctx context.Context, server, rexSession, rexWindow string) error
 }
 
 // app holds what every command needs.
@@ -218,6 +219,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		fs.StringVar(&opts.provider, "provider", "", "claude or codex")
 		fs.StringVar(&opts.folder, "folder", "", "working `dir` on the host")
 		fs.StringVar(&opts.kind, "kind", string(registry.KindWorker), "main, lead, worker or job")
+		fs.StringVar(&opts.name, "name", "", "short `name` of the task, like fix-login. Its Rex session or tab gets it as the label")
 		fs.StringVar(&opts.goal, "goal", "", "`condition` the session checks before it stops")
 		fs.StringVar(&opts.model, "model", "", "model `name` for the CLI, by default the CLI picks")
 	case "ls":
@@ -409,7 +411,49 @@ func isNotifyFlag(word string) bool {
 
 // startOptions are the flags of start and the brief that follows them.
 type startOptions struct {
-	host, provider, folder, kind, goal, model, brief string
+	host, provider, folder, kind, name, goal, model, brief string
+}
+
+// The limits of a name that start makes from a text.
+const (
+	slugWords = 4
+	slugLen   = 30
+)
+
+// slug makes a short name from text, like "fix-the-login" from "Fix the
+// login page!". It keeps the words of a-z and 0-9, lowercase, and joins the
+// first few with dashes. It returns "" when text has no such word.
+func slug(text string) string {
+	words := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	out := ""
+	for _, w := range words[:min(len(words), slugWords)] {
+		switch {
+		case out == "":
+			out = w[:min(len(w), slugLen)]
+		case len(out)+1+len(w) <= slugLen:
+			out += "-" + w
+		default:
+			return out
+		}
+	}
+	return out
+}
+
+// windowLabel returns the label of the Rex window a session of kind runs in.
+// A worker's window shows its name, because a lead can have several worker
+// tabs. The window of a job shows the job name, which is name.
+func windowLabel(kind registry.Kind, name string) string {
+	switch kind {
+	case registry.KindWorker:
+		return "worker: " + name
+	case registry.KindMain:
+		return "orchestrator"
+	case registry.KindJob:
+		return name
+	}
+	return string(kind)
 }
 
 // start starts a session on a host and prints its id, its state and the
@@ -420,6 +464,13 @@ type startOptions struct {
 // A lead, a worker or a job can start only a worker, and never on a model
 // with "fable" in its name. For Claude it has to name the model. Main, the
 // operator and fromUser can start any kind on any model.
+//
+// A worker whose parent runs on the same host opens as a tab in the Rex
+// session of its parent. Every other session gets a Rex session of its own.
+// Its label is the name of the session, or the name of the parent for a
+// worker on another host than its parent. The name is o.name. Without it
+// start makes one from the goal, else from the first words of the brief,
+// else it takes the kind.
 //
 // The record is saved as soon as Rex has made the session. When the start
 // fails after that, start stops the Rex session and saves the state "stopped".
@@ -461,12 +512,16 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 		return "", err
 	}
 	onHost, children := 0, 0
-	for _, s := range live {
+	var parent *registry.Session
+	for i, s := range live {
 		if s.Host == host.Name {
 			onHost++
 		}
 		if a.from.id != "" && s.ParentID == a.from.id {
 			children++
+		}
+		if a.from.id != "" && s.ID == a.from.id {
+			parent = &live[i]
 		}
 	}
 	switch {
@@ -500,15 +555,26 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	if message != "" && !sendLater {
 		prompt = a.from.tag + " " + message
 	}
-	created, err := a.ctl.Create(ctx, session.StartRequest{
-		Server:   host.Server,
-		Label:    "regent-" + id,
-		Folder:   o.folder,
-		Provider: provider,
-		Model:    o.model,
-		Prompt:   prompt,
-		Env:      map[string]string{senderEnv: token},
-	})
+	name := cmp.Or(strings.TrimSpace(o.name), slug(o.goal), slug(o.brief), string(kind))
+	req := session.StartRequest{
+		Server:      host.Server,
+		UniqueLabel: "regent-" + id,
+		Label:       name,
+		Window:      windowLabel(kind, name),
+		Folder:      o.folder,
+		Provider:    provider,
+		Model:       o.model,
+		Prompt:      prompt,
+		Env:         map[string]string{senderEnv: token},
+	}
+	if kind == registry.KindWorker && parent != nil {
+		if parent.Host == host.Name {
+			req.ParentSession = parent.RexSession
+		} else if parent.Name != "" {
+			req.Label = parent.Name
+		}
+	}
+	created, err := a.ctl.Create(ctx, req)
 	if err != nil {
 		return "", err
 	}
@@ -526,7 +592,9 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 		Folder:       o.folder,
 		Provider:     string(provider),
 		Model:        o.model,
+		Name:         name,
 		RexSession:   created.RexSession,
+		RexWindow:    created.RexWindow,
 		RexBlock:     created.RexBlock,
 		CLISessionID: created.CLISessionID,
 		State:        session.StateStarting,
@@ -536,7 +604,7 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 		Token:        token,
 	})
 	if err != nil {
-		return "", errors.Join(err, a.ctl.Stop(saveCtx, host.Server, created.RexSession))
+		return "", errors.Join(err, a.ctl.Stop(saveCtx, host.Server, created.RexSession, created.RexWindow))
 	}
 
 	status, actions, err := a.ctl.AwaitReady(ctx, host.Server, created.RexBlock)
@@ -558,7 +626,7 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	if err != nil {
 		// A session that is still up keeps its state, so ls asks Rex about it
 		// again and the caps still count it.
-		if stopErr := a.ctl.Stop(saveCtx, host.Server, created.RexSession); stopErr != nil {
+		if stopErr := a.ctl.Stop(saveCtx, host.Server, created.RexSession, created.RexWindow); stopErr != nil {
 			return "", errors.Join(err, stopErr)
 		}
 		return "", errors.Join(err, a.store.SetState(saveCtx, id, stateStopped, ""))
@@ -578,6 +646,9 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	if o.goal != "" && notReady {
 		fmt.Fprintln(a.out, "  the goal was not set")
 	}
+	if created.LabelErr != nil {
+		fmt.Fprintf(a.out, "  the Rex label stays regent-%s: %v\n", id, created.LabelErr)
+	}
 	return id, nil
 }
 
@@ -596,18 +667,14 @@ func (a *app) ls(ctx context.Context, all bool) error {
 
 	now := time.Now()
 	tw := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "ID\tHOST\tPROVIDER\tKIND\tSTATE\tDRIVER\tPARENT\tFOLDER\tCHANGED")
+	fmt.Fprintln(tw, "ID\tNAME\tHOST\tPROVIDER\tKIND\tSTATE\tDRIVER\tPARENT\tFOLDER\tCHANGED")
 	for i, s := range sessions {
 		state := stateText(s.State, s.BlockedKind)
 		if fresh[i] == nil && isLive(s.State) {
 			state += "?"
 		}
-		parent := s.ParentID
-		if parent == "" {
-			parent = "-"
-		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Host, s.Provider, s.Kind,
-			state, s.Driver, parent, s.Folder, age(now.Sub(s.UpdatedAt)))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, cmp.Or(s.Name, "-"), s.Host, s.Provider, s.Kind,
+			state, s.Driver, cmp.Or(s.ParentID, "-"), s.Folder, age(now.Sub(s.UpdatedAt)))
 	}
 	return tw.Flush()
 }
@@ -783,8 +850,11 @@ func (a *app) stop(ctx context.Context, ids []string) error {
 	return errors.Join(errs...)
 }
 
-// stopOne kills the Rex session and saves the state "stopped". The state is
-// left as it is when Rex can not be reached.
+// stopOne stops a session and saves the state "stopped". A session in a tab
+// of another session loses only its tab. A session that owns its Rex session
+// has it killed, and the tabs in it go too, so every live session in one of
+// those tabs is saved as stopped as well. The states are left as they are
+// when Rex can not be reached.
 func (a *app) stopOne(ctx context.Context, id string) error {
 	s, err := a.store.Get(ctx, id)
 	if err != nil {
@@ -794,13 +864,27 @@ func (a *app) stopOne(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := a.ctl.Stop(ctx, host.Server, s.RexSession); err != nil {
+	if err := a.ctl.Stop(ctx, host.Server, s.RexSession, s.RexWindow); err != nil {
 		return fmt.Errorf("stop %s: %w", s.ID, err)
 	}
-	if err := a.store.SetState(ctx, s.ID, stateStopped, ""); err != nil {
-		return err
+	stopped := []string{s.ID}
+	if s.RexWindow == "" {
+		live, err := a.store.List(ctx, false)
+		if err != nil {
+			return err
+		}
+		for _, tab := range live {
+			if tab.RexWindow != "" && tab.Host == s.Host && tab.RexSession == s.RexSession {
+				stopped = append(stopped, tab.ID)
+			}
+		}
 	}
-	fmt.Fprintln(a.out, s.ID, stateStopped)
+	for _, id := range stopped {
+		if err := a.store.SetState(ctx, id, stateStopped, ""); err != nil {
+			return err
+		}
+		fmt.Fprintln(a.out, id, stateStopped)
+	}
 	return nil
 }
 

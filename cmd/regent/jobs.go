@@ -302,6 +302,7 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 				provider: job.Provider,
 				folder:   job.Folder,
 				kind:     string(registry.KindJob),
+				name:     job.Name,
 				brief:    brief,
 			})
 		}

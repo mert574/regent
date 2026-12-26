@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +17,9 @@ import (
 )
 
 const (
-	newOut   = `{"session_id":"session:s1","initial_windows":[{"window_id":"window:w1","block_ids":["block:b1"],"revision":1}]}`
-	noRecord = `{"records":[]}`
+	newOut    = `{"session_id":"session:s1","initial_windows":[{"window_id":"window:w1","block_ids":["block:b1"],"revision":1}]}`
+	windowOut = `{"window_id":"window:w2","block_ids":["block:b2"],"revision":2}`
+	noRecord  = `{"records":[]}`
 
 	claudeTrustOnNo = ` Trust this folder?
  /home/me/src/webhooks
@@ -86,6 +88,10 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 	}
 	f.calls = append(f.calls, args)
 	sub := subcommand(args)
+	// window and session take a second word, like "window new".
+	if (sub == "window" || sub == "session") && len(args) > 1 {
+		sub += " " + args[slices.Index(args, sub)+1]
+	}
 	if msg, ok := f.stderr[sub]; ok {
 		return nil, []byte(msg), errors.New("exit status 3")
 	}
@@ -93,6 +99,8 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 	case "new":
 		f.noSession = false
 		return []byte(newOut), nil, nil
+	case "window new":
+		return []byte(windowOut), nil, nil
 	case "block":
 		i := min(f.statusSeen, len(f.statuses)-1)
 		f.statusSeen++
@@ -161,6 +169,14 @@ func (f *fakeRex) slept() time.Duration {
 	return total
 }
 
+func subcommands(calls [][]string) []string {
+	var out []string
+	for _, args := range calls {
+		out = append(out, subcommand(args))
+	}
+	return out
+}
+
 func subcommand(args []string) string {
 	if args[0] == "-S" {
 		return args[2]
@@ -179,7 +195,7 @@ func TestCreateClaudeCommandLine(t *testing.T) {
 	f := &fakeRex{}
 	prompt := "fix the bug in `main.go`\nand say \"done\" $HOME"
 	got, err := f.control().Create(context.Background(), StartRequest{
-		Server: "https://work", Label: "regent-abc123", Folder: "/src/app", Provider: Claude, Prompt: prompt,
+		Server: "https://work", UniqueLabel: "regent-abc123", Label: "fix-bug", Window: "lead", Folder: "/src/app", Provider: Claude, Prompt: prompt,
 		Env: map[string]string{"REGENT_SENDER": "abc123"},
 	})
 	if err != nil {
@@ -192,17 +208,80 @@ func TestCreateClaudeCommandLine(t *testing.T) {
 	if got != (Created{RexSession: "session:s1", RexBlock: "block:b1", CLISessionID: id}) {
 		t.Fatalf("got %+v", got)
 	}
-	// Create does not wait for the CLI, so rex new is its only call.
-	if len(f.calls) != 1 {
+	// Create does not wait for the CLI, so it only makes and renames the session.
+	if len(f.calls) != 2 {
 		t.Fatalf("calls = %q", f.calls)
 	}
-	wantCall(t, f.calls[0], "-S", "https://work", "new", "regent-abc123", "-c", "/src/app", "--json", "--env", "REGENT_SENDER=abc123", "--",
+	wantCall(t, f.calls[0], "-S", "https://work", "new", "regent-abc123", "--window", "lead", "-c", "/src/app", "--json", "--env", "REGENT_SENDER=abc123", "--",
 		"claude", "--disallowedTools", "AskUserQuestion", "--session-id", id, prompt)
+	wantCall(t, f.calls[1], "-S", "https://work", "session", "rename", "session:s1", "fix-bug")
+}
+
+func TestCreateTab(t *testing.T) {
+	f := &fakeRex{}
+	got, err := f.control().Create(context.Background(), StartRequest{
+		Server: "hub", UniqueLabel: "regent-abc123", Label: "fix-bug", Window: "worker: fix-bug", ParentSession: "session:p1",
+		Folder: "/src/app", Provider: Codex,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != (Created{RexSession: "session:p1", RexWindow: "window:w2", RexBlock: "block:b2"}) {
+		t.Fatalf("got %+v", got)
+	}
+	if len(f.calls) != 2 {
+		t.Fatalf("calls = %q", f.calls)
+	}
+	wantCall(t, f.calls[0], "-S", "hub", "window", "new", "-s", "session:p1", "regent-abc123", "--focus=false", "-c", "/src/app", "--json", "--",
+		"codex", "-c", `projects={"/src/app"={trust_level="trusted"}}`, "-c", "check_for_update_on_startup=false")
+	wantCall(t, f.calls[1], "-S", "hub", "window", "rename", "window:w2", "worker: fix-bug", "-s", "session:p1")
+}
+
+func TestCreateTabFallsBackToASessionWhenTheParentIsGone(t *testing.T) {
+	f := &fakeRex{stderr: map[string]string{"window new": `Error: session target "session:p1" not found`}}
+	got, err := f.control().Create(context.Background(), StartRequest{
+		UniqueLabel: "regent-abc123", Label: "fix-bug", Window: "worker: fix-bug", ParentSession: "session:p1", Provider: Codex,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != (Created{RexSession: "session:s1", RexBlock: "block:b1"}) {
+		t.Fatalf("got %+v, want a session of its own", got)
+	}
+	if want := []string{"window", "new", "session"}; !slices.Equal(subcommands(f.calls), want) {
+		t.Fatalf("calls = %q", f.calls)
+	}
+}
+
+// A tab that failed must not take the parent session with it.
+func TestCreateTabClosesOnlyTheTabWhenRexFails(t *testing.T) {
+	f := &fakeRex{stderr: map[string]string{"window new": "Error: request timed out"}}
+	_, err := f.control().Create(context.Background(), StartRequest{
+		UniqueLabel: "regent-abc123", ParentSession: "session:p1", Provider: Claude, Prompt: "say hi",
+	})
+	if err == nil || !strings.Contains(err.Error(), "request timed out") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.calls) != 2 {
+		t.Fatalf("calls = %q", f.calls)
+	}
+	wantCall(t, f.calls[1], "window", "close", "regent-abc123", "-s", "session:p1")
+}
+
+func TestCreateKeepsTheSessionWhenTheRenameFails(t *testing.T) {
+	f := &fakeRex{stderr: map[string]string{"session rename": "Error: rename went wrong"}}
+	got, err := f.control().Create(context.Background(), StartRequest{UniqueLabel: "regent-abc123", Label: "fix-bug", Provider: Codex})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RexBlock != "block:b1" || got.LabelErr == nil || !strings.Contains(got.LabelErr.Error(), "rename went wrong") {
+		t.Fatalf("got %+v", got)
+	}
 }
 
 func TestCreateCodexCommandLine(t *testing.T) {
 	f := &fakeRex{}
-	got, err := f.control().Create(context.Background(), StartRequest{Label: "regent-abc123", Folder: `/src/my "app"\x`, Provider: Codex, Prompt: "hello there"})
+	got, err := f.control().Create(context.Background(), StartRequest{UniqueLabel: "regent-abc123", Folder: `/src/my "app"\x`, Provider: Codex, Prompt: "hello there"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,14 +294,14 @@ func TestCreateCodexCommandLine(t *testing.T) {
 
 func TestCreateWithAModel(t *testing.T) {
 	f := &fakeRex{}
-	got, err := f.control().Create(context.Background(), StartRequest{Label: "l", Folder: "/src/app", Provider: Claude, Model: "opus", Prompt: "say hi"})
+	got, err := f.control().Create(context.Background(), StartRequest{UniqueLabel: "l", Folder: "/src/app", Provider: Claude, Model: "opus", Prompt: "say hi"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantCall(t, f.calls[0], "new", "l", "-c", "/src/app", "--json", "--",
 		"claude", "--disallowedTools", "AskUserQuestion", "--session-id", got.CLISessionID, "--model", "opus", "say hi")
 
-	if _, err := f.control().Create(context.Background(), StartRequest{Label: "l", Folder: "/src/app", Provider: Codex, Model: "gpt-5", Prompt: "say hi"}); err != nil {
+	if _, err := f.control().Create(context.Background(), StartRequest{UniqueLabel: "l", Folder: "/src/app", Provider: Codex, Model: "gpt-5", Prompt: "say hi"}); err != nil {
 		t.Fatal(err)
 	}
 	wantCall(t, f.calls[1], "new", "l", "-c", "/src/app", "--json", "--",
@@ -231,7 +310,7 @@ func TestCreateWithAModel(t *testing.T) {
 
 func TestCreateEmptyPromptLeavesTheArgumentOut(t *testing.T) {
 	f := &fakeRex{}
-	if _, err := f.control().Create(context.Background(), StartRequest{Label: "l", Folder: "/src/app", Provider: Codex}); err != nil {
+	if _, err := f.control().Create(context.Background(), StartRequest{UniqueLabel: "l", Folder: "/src/app", Provider: Codex}); err != nil {
 		t.Fatal(err)
 	}
 	wantCall(t, f.calls[0], "new", "l", "-c", "/src/app", "--json", "--",
@@ -240,9 +319,10 @@ func TestCreateEmptyPromptLeavesTheArgumentOut(t *testing.T) {
 
 func TestCreateRefusesBadInput(t *testing.T) {
 	for _, req := range []StartRequest{
-		{Label: "l", Provider: Claude, Prompt: "--help me"},
-		{Label: "l", Provider: Codex, Prompt: "logout"},
-		{Label: "l", Provider: "gemini", Prompt: "say hi"},
+		{UniqueLabel: "l", Provider: Claude, Prompt: "--help me"},
+		{UniqueLabel: "l", Provider: Codex, Prompt: "logout"},
+		{UniqueLabel: "l", Provider: "gemini", Prompt: "say hi"},
+		{Label: "l", Provider: Claude, Prompt: "say hi"},
 	} {
 		f := &fakeRex{}
 		if _, err := f.control().Create(context.Background(), req); err == nil {
@@ -256,7 +336,7 @@ func TestCreateRefusesBadInput(t *testing.T) {
 
 func TestCreateKillsByLabelWhenRexNewFails(t *testing.T) {
 	f := &fakeRex{stderr: map[string]string{"new": "Error: request timed out", "kill": "Error: kill went wrong"}}
-	_, err := f.control().Create(context.Background(), StartRequest{Server: "hub", Label: "regent-abc123", Provider: Claude, Prompt: "say hi"})
+	_, err := f.control().Create(context.Background(), StartRequest{Server: "hub", UniqueLabel: "regent-abc123", Provider: Claude, Prompt: "say hi"})
 	if err == nil || !strings.Contains(err.Error(), "request timed out") || !strings.Contains(err.Error(), "kill went wrong") {
 		t.Fatalf("err = %v, want both failures in it", err)
 	}
@@ -267,7 +347,7 @@ func TestCreateKillsByLabelAfterCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	f := &fakeRex{}
-	_, err := f.control().Create(ctx, StartRequest{Label: "regent-abc123", Provider: Claude, Prompt: "say hi"})
+	_, err := f.control().Create(ctx, StartRequest{UniqueLabel: "regent-abc123", Provider: Claude, Prompt: "say hi"})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
@@ -511,22 +591,30 @@ func TestStatusOtherFailureIsAnError(t *testing.T) {
 
 func TestStop(t *testing.T) {
 	f := &fakeRex{}
-	if err := f.control().Stop(context.Background(), "hub", "session:s1"); err != nil {
+	if err := f.control().Stop(context.Background(), "hub", "session:s1", ""); err != nil {
 		t.Fatal(err)
 	}
 	wantCall(t, f.calls[0], "-S", "hub", "kill", "session:s1")
 }
 
+func TestStopTab(t *testing.T) {
+	f := &fakeRex{stderr: map[string]string{"window close": `Error: window target "window:w2" not found`}}
+	if err := f.control().Stop(context.Background(), "hub", "session:p1", "window:w2"); err != nil {
+		t.Fatal(err)
+	}
+	wantCall(t, f.calls[0], "-S", "hub", "window", "close", "window:w2", "-s", "session:p1")
+}
+
 func TestStopAlreadyGone(t *testing.T) {
 	f := &fakeRex{stderr: map[string]string{"kill": `Error: session target "session:s1" not found`}}
-	if err := f.control().Stop(context.Background(), "", "session:s1"); err != nil {
+	if err := f.control().Stop(context.Background(), "", "session:s1", ""); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestStopOtherFailureIsAnError(t *testing.T) {
 	f := &fakeRex{stderr: map[string]string{"kill": "Error: connecting to Rex server: no such host"}}
-	if err := f.control().Stop(context.Background(), "https://nope", "session:s1"); err == nil {
+	if err := f.control().Stop(context.Background(), "https://nope", "session:s1", ""); err == nil {
 		t.Fatal("no error")
 	}
 }

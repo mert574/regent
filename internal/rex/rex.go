@@ -29,10 +29,10 @@ import (
 // errors.Is.
 var ErrNotFound = errors.New("rex: not found")
 
-// rex 1.0.1 prints `Error: block target "block:..." not found` or
-// `Error: session target "..." not found` and exits with 3. For a copy it
-// prints `Error: not found: PATH matches nothing` and exits with 1.
-var notFoundRE = regexp.MustCompile(`(block|session) target ".*" not found|not found: .* matches nothing`)
+// rex 1.0.1 prints `Error: block target "block:..." not found`, the same for
+// a session or a window, and exits with 3. For a copy it prints
+// `Error: not found: PATH matches nothing` and exits with 1.
+var notFoundRE = regexp.MustCompile(`(block|session|window) target ".*" not found|not found: .* matches nothing`)
 
 // ErrNoSession is returned by Copy when the server has no session. A copy
 // runs in a block that a session on the server has to hold. Check for it
@@ -67,10 +67,11 @@ func New(bin string) *Client {
 	}}
 }
 
-// Session holds the ids of a session made by NewSession.
+// Session holds the ids that NewSession and NewWindow return.
 type Session struct {
-	ID    string // the session, for Kill
-	Block string // its terminal block, for every other call
+	ID     string // the session, for Kill
+	Window string // the window that holds Block, for CloseWindow
+	Block  string // the terminal block, for every other call
 }
 
 // Record is one status report from a program in a block. A block can have more
@@ -88,28 +89,31 @@ type Record struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// window is the part of the JSON output of rex that describes one window.
+type window struct {
+	WindowID string   `json:"window_id"`
+	BlockIDs []string `json:"block_ids"`
+}
+
 // NewSession makes a session named label and runs command in it, with dir as
-// the working directory and env added to its environment. The arguments of
-// command reach the program unchanged. An empty dir is the home folder.
+// the working directory and env added to its environment. The first window of
+// the session gets the label windowLabel. An empty windowLabel leaves the
+// choice to Rex. The arguments of command reach the program unchanged. An
+// empty dir is the home folder.
 //
 // Rex saves env with the session. Its help says not to pass secrets this way.
-func (c *Client) NewSession(ctx context.Context, server, label, dir string, env map[string]string, command []string) (Session, error) {
-	args := []string{"new", label, "--json"}
-	if dir != "" {
-		args = []string{"new", label, "-c", dir, "--json"}
+func (c *Client) NewSession(ctx context.Context, server, label, windowLabel, dir string, env map[string]string, command []string) (Session, error) {
+	args := []string{"new", label}
+	if windowLabel != "" {
+		args = append(args, "--window", windowLabel)
 	}
-	for _, name := range slices.Sorted(maps.Keys(env)) {
-		args = append(args, "--env", name+"="+env[name])
-	}
-	out, err := c.run(ctx, server, append(append(args, "--"), command...)...)
+	out, err := c.run(ctx, server, terminalArgs(args, dir, env, command)...)
 	if err != nil {
 		return Session{}, err
 	}
 	var created struct {
-		SessionID      string `json:"session_id"`
-		InitialWindows []struct {
-			BlockIDs []string `json:"block_ids"`
-		} `json:"initial_windows"`
+		SessionID      string   `json:"session_id"`
+		InitialWindows []window `json:"initial_windows"`
 	}
 	if err := json.Unmarshal(out, &created); err != nil {
 		return Session{}, fmt.Errorf("rex new: reading output: %w", err)
@@ -117,7 +121,64 @@ func (c *Client) NewSession(ctx context.Context, server, label, dir string, env 
 	if created.SessionID == "" || len(created.InitialWindows) == 0 || len(created.InitialWindows[0].BlockIDs) == 0 {
 		return Session{}, fmt.Errorf("rex new: no session or block id in output: %s", bytes.TrimSpace(out))
 	}
-	return Session{ID: created.SessionID, Block: created.InitialWindows[0].BlockIDs[0]}, nil
+	w := created.InitialWindows[0]
+	return Session{ID: created.SessionID, Window: w.WindowID, Block: w.BlockIDs[0]}, nil
+}
+
+// NewWindow makes a window named label in session and runs command in it,
+// with dir as the working directory and env added to its environment. The
+// window opens as a tab in the background, so it does not take the keyboard
+// from the window the user types in. The other arguments work as in
+// NewSession.
+//
+// A session that does not exist is ErrNotFound.
+func (c *Client) NewWindow(ctx context.Context, server, session, label, dir string, env map[string]string, command []string) (Session, error) {
+	args := []string{"window", "new", "-s", session, label, "--focus=false"}
+	out, err := c.run(ctx, server, terminalArgs(args, dir, env, command)...)
+	if err != nil {
+		return Session{}, err
+	}
+	var created window
+	if err := json.Unmarshal(out, &created); err != nil {
+		return Session{}, fmt.Errorf("rex window new: reading output: %w", err)
+	}
+	if created.WindowID == "" || len(created.BlockIDs) == 0 {
+		return Session{}, fmt.Errorf("rex window new: no window or block id in output: %s", bytes.TrimSpace(out))
+	}
+	return Session{ID: session, Window: created.WindowID, Block: created.BlockIDs[0]}, nil
+}
+
+// terminalArgs adds to args the flags that start a terminal and the command
+// it runs.
+func terminalArgs(args []string, dir string, env map[string]string, command []string) []string {
+	if dir != "" {
+		args = append(args, "-c", dir)
+	}
+	args = append(args, "--json")
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		args = append(args, "--env", name+"="+env[name])
+	}
+	return append(append(args, "--"), command...)
+}
+
+// RenameSession gives session the label label.
+func (c *Client) RenameSession(ctx context.Context, server, session, label string) error {
+	_, err := c.run(ctx, server, "session", "rename", session, label)
+	return err
+}
+
+// RenameWindow gives the window win of session the label label.
+func (c *Client) RenameWindow(ctx context.Context, server, session, win, label string) error {
+	_, err := c.run(ctx, server, "window", "rename", win, label, "-s", session)
+	return err
+}
+
+// CloseWindow closes the window win of session and ends every program that
+// runs in it. win is the id or the label of the window. The session stays.
+// A window that does not exist is ErrNotFound.
+func (c *Client) CloseWindow(ctx context.Context, server, session, win string) error {
+	_, err := c.run(ctx, server, "window", "close", win, "-s", session)
+	return err
 }
 
 // Send types text into block. It adds no newline, so the program does not get
