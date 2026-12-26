@@ -357,7 +357,7 @@ You rarely have to type a command, because every answer has buttons under it.
 
 `Stop` stops the session at once and does not ask first. The menu of the bot has `/ls` and `/help`. The bridge sets it when it starts.
 
-Answers are rich messages. `ls` is a table with the id, kind, state, host, folder name and age of each session. `read` shows the Markdown of the session with its tables and code blocks. When Telegram refuses a rich message, the bridge sends the same text as a plain message. Telegram finds no links of its own in a rich message, so a path like `/tmp` or a URL stays plain text.
+Answers are rich messages. `ls` is a table with the id, kind, state, host, folder name and age of each session. `read` shows the Markdown of the session with its tables and code blocks. When Telegram refuses a rich message, the bridge sends the same text as a plain message. A path like `/tmp` stays plain text. A URL that starts with `http://` or `https://` is a link, except in code.
 
 A message that is no command gets a short help text. That goes for a photo, a voice message and a sticker too.
 

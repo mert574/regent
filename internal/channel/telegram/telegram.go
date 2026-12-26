@@ -37,6 +37,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -145,7 +146,8 @@ func New(cfg Config) *Client {
 // An empty text sends nothing.
 //
 // Telegram finds no links or commands in the text by itself, so a path like
-// /tmp stays plain text.
+// /tmp stays plain text. Send turns every bare http or https URL outside of
+// code into a link.
 //
 // When Telegram refuses a rich message, for example for a table with more
 // than 20 columns, Send sends the same text again as plain messages of up to
@@ -166,7 +168,7 @@ func (c *Client) Send(ctx context.Context, text string, actions ...channel.Actio
 		if i == len(parts)-1 {
 			buttons = actions
 		}
-		rich := map[string]any{"markdown": part, "skip_entity_detection": true}
+		rich := map[string]any{"markdown": linkURLs(part), "skip_entity_detection": true}
 		id, err := c.sendOne(ctx, "sendRichMessage", "rich_message", rich, buttons)
 		// Telegram publishes no list of the reasons it refuses a rich
 		// message. So every refusal gets a second try as plain text. A
@@ -228,6 +230,24 @@ func (c *Client) sendOne(ctx context.Context, method, field string, content any,
 		return "", err
 	}
 	return strconv.FormatInt(sent.MessageID, 10), nil
+}
+
+// bareURL matches a bare URL. Its first alternatives match the places where
+// a URL must stay as it is, so the URL in them is never matched alone. Those
+// places are a code block, inline code, a Markdown link and text in <>.
+var bareURL = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`|\\[[^\\]\n]*\\]\\([^)\n]*\\)|<[^>\n]*>|https?://[^\\s<>()\\[\\]`]+")
+
+// linkURLs turns every bare URL in a Markdown text into a link to itself.
+// Punctuation right after a URL, like the dot at the end of a sentence,
+// stays out of the link.
+func linkURLs(text string) string {
+	return bareURL.ReplaceAllStringFunc(text, func(m string) string {
+		if !strings.HasPrefix(m, "http") {
+			return m
+		}
+		link := strings.TrimRight(m, ".,;:!?'\"")
+		return "[" + link + "](" + link + ")" + m[len(link):]
+	})
 }
 
 // split cuts text into parts of at most limit bytes. It cuts after the last

@@ -187,6 +187,24 @@ func TestSendPutsTheButtonsUnderTheLastPart(t *testing.T) {
 	}
 }
 
+func TestLinkURLs(t *testing.T) {
+	tests := []struct{ text, want string }{
+		{"see https://a.io/x_y.", "see [https://a.io/x_y](https://a.io/x_y)."},
+		{"http://a.io and /tmp/b", "[http://a.io](http://a.io) and /tmp/b"},
+		{"`https://a.io` in code", "`https://a.io` in code"},
+		{"```\ncurl https://a.io\n```", "```\ncurl https://a.io\n```"},
+		{"[docs](https://a.io)", "[docs](https://a.io)"},
+		{"[https://a.io](https://a.io)", "[https://a.io](https://a.io)"},
+		{"<https://a.io>", "<https://a.io>"},
+		{"(see https://a.io)", "(see [https://a.io](https://a.io))"},
+	}
+	for _, tt := range tests {
+		if got := linkURLs(tt.text); got != tt.want {
+			t.Errorf("linkURLs(%q) = %q, want %q", tt.text, got, tt.want)
+		}
+	}
+}
+
 func TestSplit(t *testing.T) {
 	tests := []struct {
 		text string
