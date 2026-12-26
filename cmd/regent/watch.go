@@ -159,7 +159,13 @@ func (w *watcher) changed(ctx context.Context, s *registry.Session) {
 		}
 		w.userInput(ctx, s, answer.Prompts)
 		if s.State == session.StateDone && answer.Text != "" {
-			w.queue(s, answer.Text, "answer:"+hash(answer.Text))
+			// The same text can answer two prompts, like "ok". The time of the
+			// last prompt tells the two apart.
+			key := answer.Text
+			if n := len(answer.Prompts); n > 0 {
+				key = answer.Prompts[n-1].At.UTC().Format(time.RFC3339Nano) + " " + key
+			}
+			w.queue(s, answer.Text, "answer:"+hash(key))
 		}
 	case session.StateError:
 		w.queue(s, fmt.Sprintf("Session %s reported an error. Look at it in Rex.", s.ID), "error")

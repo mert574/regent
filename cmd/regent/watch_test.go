@@ -100,6 +100,18 @@ func TestWatchSendsTheAnswerToTheParent(t *testing.T) {
 	if got := e.get("bbbbbb"); got.Driver != registry.DriverHub {
 		t.Errorf("driver = %q, the tagged prompt is not the user", got.Driver)
 	}
+
+	// The same text for a new prompt is a new answer.
+	e.state("bbbbbb", session.StateWorking)
+	w.tick(ctx)
+	e.state("bbbbbb", session.StateDone)
+	e.answer("bbbbbb", "DONE: the tests pass",
+		session.Prompt{Text: "[lead aaaaaa] run the tests", At: time.Now().Add(-time.Minute)},
+		session.Prompt{Text: "[lead aaaaaa] run them again", At: time.Now()})
+	w.tick(ctx)
+	if len(e.fake.sent) != 2 || e.fake.sent[1] != want {
+		t.Errorf("sent %+v, want the answer twice", e.fake.sent)
+	}
 }
 
 func TestWatchSendsToMainOrToTheUser(t *testing.T) {
@@ -121,7 +133,7 @@ func TestWatchSendsToMainOrToTheUser(t *testing.T) {
 	e.state("dddddd", session.StateDone)
 	e.answer("cccccc", "I started a lead.")
 	e.answer("dddddd", "DONE: shipped")
-	// The user typed into main a minute ago, so the quiet time says away.
+	// The user typed into main a minute ago, inside the quiet time.
 	if err := e.store().SetLastInput(ctx, "cccccc", time.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
