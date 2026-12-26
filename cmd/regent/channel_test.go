@@ -197,16 +197,18 @@ func TestNotifyLinksThePartThatWentOut(t *testing.T) {
 
 func TestReplyGoesIntoTheSession(t *testing.T) {
 	e := newEnv(t)
-	e.seed(row("aaaaaa", "personal", "working"), row("bbbbbb", "work", "working"))
+	named := row("aaaaaa", "personal", "working")
+	named.Name = "slack-mentions"
+	e.seed(named, row("bbbbbb", "work", "working"))
 	e.fake.statuses = map[string]session.Status{"block:aaaaaa": {State: session.StateIdle}}
 
 	e.mustRun("notify", "--session", "aaa", "the", "tests", "failed")
-	if want := []string{"[aaaaaa] the tests failed"}; !slices.Equal(e.ch.sent, want) {
+	if want := []string{"[slack-mentions aaaaaa] the tests failed"}; !slices.Equal(e.ch.sent, want) {
 		t.Errorf("sent = %q, want %q", e.ch.sent, want)
 	}
 
 	answers := e.bridge(channel.Message{ReplyTo: "m1", Text: "ls is not a command here"})
-	if want := []string{"[aaaaaa] sent to aaaaaa"}; !slices.Equal(answers, want) {
+	if want := []string{"[slack-mentions aaaaaa] sent to aaaaaa"}; !slices.Equal(answers, want) {
 		t.Errorf("answers = %q, want %q", answers, want)
 	}
 	if want := "Read=read aaaaaa, Stop=stop aaaaaa, Sessions=ls"; e.ch.buttons[1] != want {
@@ -230,9 +232,12 @@ func TestReplyGoesIntoTheSession(t *testing.T) {
 
 func TestBridgeCommands(t *testing.T) {
 	e := newEnv(t)
+	// Only bbbbbb has a name, like a record from before names existed.
+	named := row("bbbbbb", "personal", "idle")
+	named.Name = "fix_login"
 	e.seed(
 		row("aaaaaa", "work", "working"),
-		row("bbbbbb", "personal", "idle"),
+		named,
 		row("cccccc", "work", "working"),
 		row("dddddd", "work", "stopped"),
 	)
@@ -263,11 +268,12 @@ func TestBridgeCommands(t *testing.T) {
 	// how fast the test runs.
 	ls := strings.Split(answers[0], "\n")
 	wantLs := []string{
-		"| ID | Kind | State | Host | Folder | Age |",
-		"|---|---|---|---|---|---|",
-		"| `aaaaaa` | worker | working | work | app | ",
-		"| `bbbbbb` | worker | idle | personal | app | ",
-		"| `cccccc` | worker | blocked:permission | work | app | ",
+		"| ID | Name | Kind | State | Host | Folder | Age |",
+		"|---|---|---|---|---|---|---|",
+		"| `aaaaaa` | - | worker | working | work | app | ",
+		// The name is escaped like the folder.
+		"| `bbbbbb` | fix\\_login | worker | idle | personal | app | ",
+		"| `cccccc` | - | worker | blocked:permission | work | app | ",
 	}
 	if len(ls) != len(wantLs) {
 		t.Fatalf("ls = %q, want %d lines", ls, len(wantLs))
@@ -277,11 +283,11 @@ func TestBridgeCommands(t *testing.T) {
 			t.Errorf("ls line %d = %q, want it to start with %q", i, ls[i], want)
 		}
 	}
-	if !strings.Contains(answers[6], "| `dddddd` | worker | stopped | work | app | ") {
+	if !strings.Contains(answers[6], "| `dddddd` | - | worker | stopped | work | app | ") {
 		t.Errorf("ls -a = %q, want the stopped session too", answers[6])
 	}
 	wantAnswers := []string{
-		"[bbbbbb] sent to bbbbbb",
+		"[fix\\_login bbbbbb] sent to bbbbbb",
 		"[cccccc] session cccccc is blocked:permission, answer the prompt in Rex first",
 		// The output and the error are plain text, so the "_" is escaped
 		// and Markdown shows it as it is.
@@ -296,21 +302,22 @@ func TestBridgeCommands(t *testing.T) {
 		}
 	}
 	// The answer of a session is Markdown and goes out as it is.
-	if want := "[bbbbbb]\n\n# Result\n\nall tests pass"; answers[7] != want {
+	if want := "[fix\\_login bbbbbb]\n\n# Result\n\nall tests pass"; answers[7] != want {
 		t.Errorf("answer to read = %q, want %q", answers[7], want)
 	}
 
 	// Every answer has the buttons for the next step, so only a free text
 	// is typed.
 	wantButtons := []string{
-		"aaaaaa working=read aaaaaa, bbbbbb idle=read bbbbbb, cccccc blocked:permission=read cccccc, Refresh=ls",
+		// A button label is plain text, so the name is not escaped there.
+		"aaaaaa working=read aaaaaa, fix_login idle=read bbbbbb, cccccc blocked:permission=read cccccc, Refresh=ls",
 		"Read=read bbbbbb, Stop=stop bbbbbb, Sessions=ls",
 		"Read=read cccccc, Stop=stop cccccc, Sessions=ls",
 		"Sessions=ls",
 		"Sessions=ls",
 		"Sessions=ls",
 		// aaaaaa was stopped by now. A stopped session has no button.
-		"bbbbbb idle=read bbbbbb, cccccc blocked:permission=read cccccc, Refresh=ls -a",
+		"fix_login idle=read bbbbbb, cccccc blocked:permission=read cccccc, Refresh=ls -a",
 		"Read=read bbbbbb, Stop=stop bbbbbb, Sessions=ls",
 	}
 	if !slices.Equal(e.ch.buttons, wantButtons) {

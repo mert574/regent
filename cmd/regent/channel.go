@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -64,8 +65,8 @@ func openTelegram(configFile string) (channel.Channel, error) {
 }
 
 // notify sends text to the user and prints "notified". With a session id,
-// which can be a prefix, the text starts with the full id and a reply to it
-// goes into that session. With no session id the text is about the session
+// which can be a prefix, the text starts with the name and the full id of the
+// session, and a reply to it goes into that session. With no session id the text is about the session
 // that calls. A call by the operator with no session id is about no session.
 //
 // The text is Markdown. Every option becomes a button under it. A tap on the
@@ -97,10 +98,13 @@ func (a *app) notify(ctx context.Context, ch channel.Channel, sessionID, text st
 }
 
 // tell sends the Markdown text to the user with the actions under it. With a
-// session id the text starts with "[ID]" and a reply to it goes into that
-// session. The id must be the full id of the session.
+// session id the text starts with the name and the full id of the session,
+// like "[fix-login 3f9a2c]", and a reply to it goes into that session. A
+// session with no name gets only "[3f9a2c]". The text is only for the user.
+// Replies find their session through the link that tell saves for each part
+// that went out.
 //
-// A text of one line follows "[ID]" on the same line. A longer text starts
+// A text of one line follows the label on the same line. A longer text starts
 // in its own paragraph, so a table or a heading in its first line still
 // shows as one.
 func (a *app) tell(ctx context.Context, ch channel.Channel, sessionID, text string, actions ...channel.Action) error {
@@ -108,14 +112,22 @@ func (a *app) tell(ctx context.Context, ch channel.Channel, sessionID, text stri
 		_, err := ch.Send(ctx, text, actions...)
 		return err
 	}
+	s, err := a.store.Get(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	label := s.ID
+	if s.Name != "" {
+		label = markdownEscaper.Replace(s.Name) + " " + s.ID
+	}
 	gap := " "
 	if strings.Contains(text, "\n") {
 		gap = "\n\n"
 	}
 	// A failed Send still returns the ids of the parts that went out.
-	ids, err := ch.Send(ctx, "["+sessionID+"]"+gap+text, actions...)
+	ids, err := ch.Send(ctx, "["+label+"]"+gap+text, actions...)
 	for _, id := range ids {
-		err = errors.Join(err, a.store.LinkMessage(ctx, channelName, id, sessionID))
+		err = errors.Join(err, a.store.LinkMessage(ctx, channelName, id, s.ID))
 	}
 	return err
 }
@@ -269,8 +281,8 @@ func (a *app) lsMarkdown(ctx context.Context, all bool) ([]channel.Action, error
 
 	var actions []channel.Action
 	now := time.Now()
-	fmt.Fprintln(a.out, "| ID | Kind | State | Host | Folder | Age |")
-	fmt.Fprintln(a.out, "|---|---|---|---|---|---|")
+	fmt.Fprintln(a.out, "| ID | Name | Kind | State | Host | Folder | Age |")
+	fmt.Fprintln(a.out, "|---|---|---|---|---|---|---|")
 	for i, s := range sessions {
 		state := stateText(s.State, s.BlockedKind)
 		if fresh[i] == nil && isLive(s.State) {
@@ -278,10 +290,10 @@ func (a *app) lsMarkdown(ctx context.Context, all bool) ([]channel.Action, error
 		}
 		// The folder is on the host, so its path has slashes.
 		folder := markdownEscaper.Replace(path.Base(s.Folder))
-		fmt.Fprintf(a.out, "| `%s` | %s | %s | %s | %s | %s |\n",
-			s.ID, s.Kind, state, s.Host, folder, age(now.Sub(s.UpdatedAt)))
+		fmt.Fprintf(a.out, "| `%s` | %s | %s | %s | %s | %s | %s |\n", s.ID,
+			cmp.Or(markdownEscaper.Replace(s.Name), "-"), s.Kind, state, s.Host, folder, age(now.Sub(s.UpdatedAt)))
 		if isLive(s.State) {
-			actions = append(actions, channel.Action{Label: s.ID + " " + state, Text: "read " + s.ID})
+			actions = append(actions, channel.Action{Label: cmp.Or(s.Name, s.ID) + " " + state, Text: "read " + s.ID})
 		}
 	}
 	return append(actions, refresh), nil
