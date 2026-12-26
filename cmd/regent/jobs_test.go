@@ -448,6 +448,27 @@ func TestJobRunStopsItsLastSession(t *testing.T) {
 	}
 }
 
+// A job that waits idle for a worker in its tab keeps its session.
+func TestJobRunKeepsALastSessionWithWorkerTabs(t *testing.T) {
+	e := newEnv(t)
+	e.writePrompt("review", "Review the open changes.")
+	e.addHosts()
+	worker := busy("bbbbbb", "tiny")
+	worker.RexSession, worker.RexWindow = "session:aaaaaa", "window:bbbbbb"
+	e.seed(busy("aaaaaa", "tiny"), worker)
+	e.addJob("nightly", "tiny", "codex", false)
+	if err := e.store().SetJobResult(ctx, "nightly", "aaaaaa", "aaaaaa"); err != nil {
+		t.Fatal(err)
+	}
+	e.fake.statuses = map[string]session.Status{"block:aaaaaa": {State: session.StateIdle}, "block:bbbbbb": working}
+
+	e.mustRun("job", "run", "nightly")
+
+	if len(e.fake.stopped) != 0 || e.get("aaaaaa").State != "idle" || e.get("bbbbbb").State != "working" {
+		t.Errorf("stopped = %v, aaaaaa %q, bbbbbb %q, want nothing stopped", e.fake.stopped, e.get("aaaaaa").State, e.get("bbbbbb").State)
+	}
+}
+
 func TestWaitingJobsPickTheHost(t *testing.T) {
 	e := newEnv(t)
 	e.writePrompt("review", "Review the open changes.")

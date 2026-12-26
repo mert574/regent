@@ -210,9 +210,15 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 		if i < 0 || live[i].State != session.StateDone && live[i].State != session.StateIdle {
 			continue
 		}
+		// A job waits idle for its workers, and the stop would end their tabs.
+		if slices.ContainsFunc(live, func(s registry.Session) bool {
+			return isLive(s.State) && s.RexWindow != "" && s.Host == live[i].Host && s.RexSession == live[i].RexSession
+		}) {
+			continue
+		}
 		// A stop fails when the host does not answer. The job then waits
 		// for that host below.
-		if a.stopOne(ctx, job.LastSession) == nil {
+		if a.stopOne(ctx, job.LastSession, map[string]bool{}) == nil {
 			live[i].State = stateStopped
 		}
 	}

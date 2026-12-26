@@ -389,6 +389,7 @@ func TestStartClosesOnlyTheTabWhenItFails(t *testing.T) {
 func TestSlug(t *testing.T) {
 	tests := map[string]string{
 		"Fix the login page!":                    "fix-the-login-page",
+		"--help":                                 "help",
 		"  watch #general for mentions, daily":   "watch-general-for-mentions",
 		"refactor internationalization-handling": "refactor-internationalization",
 		"supercalifragilisticexpialidocious-x":   "supercalifragilisticexpialidoc",
@@ -1110,7 +1111,8 @@ func TestStopTabs(t *testing.T) {
 		t.Errorf("output = %q", out)
 	}
 	// An owner takes the tabs in its Rex session with it.
-	if out := e.mustRun("stop", "aaaaaa"); out != "aaaaaa stopped\nbbbbbb stopped\n" {
+	// bbbbbb is named too and stops only once.
+	if out := e.mustRun("stop", "aaaaaa", "bbbbbb"); out != "aaaaaa stopped\nbbbbbb stopped\n" {
 		t.Errorf("output = %q", out)
 	}
 

@@ -467,10 +467,10 @@ func windowLabel(kind registry.Kind, name string) string {
 //
 // A worker whose parent runs on the same host opens as a tab in the Rex
 // session of its parent. Every other session gets a Rex session of its own.
-// Its label is the name of the session, or the name of the parent for a
-// worker on another host than its parent. The name is o.name. Without it
-// start makes one from the goal, else from the first words of the brief,
-// else it takes the kind.
+// Its label is the name of the session. A worker on another host than its
+// parent takes the name of the parent, when the parent record has one. The
+// name is a slug of o.name. Without it start makes one from the goal, else
+// from the first words of the brief, else it takes the kind.
 //
 // The record is saved as soon as Rex has made the session. When the start
 // fails after that, start stops the Rex session and saves the state "stopped".
@@ -555,7 +555,8 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 	if message != "" && !sendLater {
 		prompt = a.from.tag + " " + message
 	}
-	name := cmp.Or(strings.TrimSpace(o.name), slug(o.goal), slug(o.brief), string(kind))
+	// The name reaches rex as an argument, so a leading "-" would be a flag.
+	name := cmp.Or(slug(o.name), slug(o.goal), slug(o.brief), string(kind))
 	req := session.StartRequest{
 		Server:      host.Server,
 		UniqueLabel: "regent-" + id,
@@ -844,8 +845,9 @@ func (a *app) send(ctx context.Context, id, text string) error {
 // all the errors together.
 func (a *app) stop(ctx context.Context, ids []string) error {
 	var errs []error
+	done := map[string]bool{}
 	for _, id := range ids {
-		errs = append(errs, a.stopOne(ctx, id))
+		errs = append(errs, a.stopOne(ctx, id, done))
 	}
 	return errors.Join(errs...)
 }
@@ -855,9 +857,12 @@ func (a *app) stop(ctx context.Context, ids []string) error {
 // has it killed, and the tabs in it go too, so every live session in one of
 // those tabs is saved as stopped as well. The states are left as they are
 // when Rex can not be reached.
-func (a *app) stopOne(ctx context.Context, id string) error {
+//
+// done holds the ids that this call of stop already stopped. stopOne skips
+// them and adds the ids it stops.
+func (a *app) stopOne(ctx context.Context, id string, done map[string]bool) error {
 	s, err := a.store.Get(ctx, id)
-	if err != nil {
+	if err != nil || done[s.ID] {
 		return err
 	}
 	host, err := a.cfg.Host(s.Host)
@@ -883,6 +888,7 @@ func (a *app) stopOne(ctx context.Context, id string) error {
 		if err := a.store.SetState(ctx, id, stateStopped, ""); err != nil {
 			return err
 		}
+		done[id] = true
 		fmt.Fprintln(a.out, id, stateStopped)
 	}
 	return nil
