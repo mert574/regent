@@ -150,7 +150,7 @@ Flags go before the other arguments. An id can be shortened to a prefix that onl
 Starts a session in a folder on a host and prints its id and state. Everything after the flags is the brief. The first message of the session is the tag of the caller, the role text and the brief.
 
 ```bash
-regent start --host work --provider claude --folder /home/me/src/app --kind lead fix the failing test in the parser
+regent start --host work --provider claude --folder /home/me/src/app --kind lead --name fix-parser fix the failing test in the parser
 ```
 
 ```
@@ -177,7 +177,11 @@ The two CLIs take the command at different times. Claude takes `/goal` in the mi
 
 When the CLI still waits at a prompt after the startup wait, regent sends nothing. A Claude session has its first message already, so it keeps running and regent prints a line that says the goal was not set. A Codex session has nothing yet. regent stops it and the start fails with the state in the error.
 
-The Rex session of a new session has the label `regent-ID`. The role text asks a lead or worker to keep that label, because it is how you find the session in Rex. A session can still rename itself, and Codex does after its first task because Rex's guide for agents tells it to. regent finds a session by its Rex id, so nothing breaks when that happens.
+`--name` gives the session a short name, like `fix-parser`. Without it regent makes one from the first words of the goal, else of the brief, else it takes the kind. The orchestrator is named `orchestrator` and a job session has the name of its job.
+
+Main, a lead and a job each get a Rex session of their own, labelled with the name. Its first window is labelled with the kind, `lead`, `orchestrator` or the job name. A worker whose parent runs on the same host opens as a tab in the Rex session of its parent, labelled `worker: NAME`. The tab opens in the background, so it does not take your keyboard. A worker on another host gets a Rex session of its own, labelled with the name of its parent. When the Rex session of the parent is gone, the worker gets a new session.
+
+regent first makes the Rex session or tab with the label `regent-ID` and renames it once Rex reports it runs. When the rename fails, the label stays `regent-ID` and start prints a line. The role text asks a session to keep its labels. A session can still rename itself, and Codex does after its first task because Rex's guide for agents tells it to. regent finds a session by its Rex ids, so nothing breaks when that happens.
 
 ### ls
 
@@ -188,9 +192,9 @@ regent ls
 ```
 
 ```
-ID      HOST      PROVIDER  KIND    STATE                DRIVER  PARENT  FOLDER            CHANGED
-3fa91c  work      claude    lead    done                 hub     -       /home/me/src/app  4m
-b07e2d  personal  codex     worker  blocked:permission?  hub     3fa91c  /home/me/src/app  2h
+ID      NAME          HOST      PROVIDER  KIND    STATE                DRIVER  PARENT  FOLDER            CHANGED
+3fa91c  fix-parser    work      claude    lead    done                 hub     -       /home/me/src/app  4m
+b07e2d  parser-tests  personal  codex     worker  blocked:permission?  hub     3fa91c  /home/me/src/app  2h
 ```
 
 A `?` after the state means the host did not answer, so the state is the last one regent saw. `gone` means the session no longer exists in Rex.
@@ -241,7 +245,7 @@ A session you typed in is yours. Another session can not send it anything until 
 
 ### stop
 
-Kills the Rex session and sets the record to `stopped`. It takes one or more ids.
+Kills the Rex session and sets the record to `stopped`. It takes one or more ids. A worker in a tab loses only its tab. Killing a Rex session also ends the worker tabs in it, so those records are set to `stopped` too.
 
 ```bash
 regent stop 3fa91c b07

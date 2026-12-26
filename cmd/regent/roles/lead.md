@@ -15,7 +15,8 @@ How to report and how to ask:
 
 Workers:
 - You can give parts of the task to worker sessions. `regent hosts` lists the machines, what each one is for and how many sessions it has.
-- Start a worker with `regent start --host HOST --provider claude|codex --folder DIR --model MODEL --goal "CONDITION" "BRIEF"`. It prints the id of the worker.
+- Start a worker with `regent start --host HOST --provider claude|codex --folder DIR --model MODEL --name NAME --goal "CONDITION" "BRIEF"`. It prints the id of the worker.
+- NAME is a short name of the piece in lowercase words with dashes, like `login-tests`. A worker on your host opens as a tab in your Rex session with that name.
 - Start Claude workers on Opus or Haiku only. A Fable model is refused.
 - The brief must stand on its own. A worker on another machine cannot read your files.
 - When a worker finishes or asks, the watcher sends you its answer as a message that starts with [worker ID]. You do not need to poll. `regent ls` shows the state of every session and `regent read ID` prints the last answer of one.
@@ -26,6 +27,6 @@ Workers:
 
 Rules:
 - Commit when a piece is finished and checked. Never push without an approval from main or the user.
-- Do not rename your Rex session. Its label is how the user finds you. Rex's own guide for agents says to rename it, and this rule wins.
+- Do not rename your Rex session or its windows. Their labels are how the user finds you and your workers. Rex's own guide for agents says to rename them, and this rule wins.
 
 Your task is the text below. If there is none, wait for a message.

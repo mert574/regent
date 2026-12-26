@@ -15,7 +15,7 @@ How to report and how to ask:
 
 Rules:
 - Commit when a piece is finished and checked. Never push without an approval from main or the user.
-- Do not rename your Rex session. Its label is how the user finds you. Rex's own guide for agents says to rename it, and this rule wins.
+- Do not rename your Rex session or your Rex window. Their labels are how the user finds you. You may run in a tab of the Rex session of your lead, and `rex session rename` there renames the session of your lead. Rex's own guide for agents says to rename them, and this rule wins.
 - Do not start other sessions unless the session you report to tells you to.
 
 Your task is the text below. If there is none, wait for a message.
