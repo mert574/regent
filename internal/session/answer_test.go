@@ -198,26 +198,32 @@ func TestLastAnswerAwaitsTheTurnEnd(t *testing.T) {
 	codexStarted := `{"type":"event_msg","payload":{"type":"task_started"}}` + "\n"
 	codexEnd := `{"type":"event_msg","payload":{"type":"task_complete"}}` + "\n"
 
+	// A task notification starts a turn with no typed message.
+	claudeNotified := claudePrompt + claudeText("first answer") + claudeEnd +
+		`{"type":"user","isSidechain":false,"origin":{"kind":"task-notification"},"message":{"role":"user","content":"a task finished"}}` + "\n"
 	claudeMid := claudePrompt + claudeText("first answer") + claudeEnd + claudePrompt + claudeText("Running the tests now.")
 	codexMid := codexMeta + codexStarted + codexPrompt + codexText("first answer") + codexEnd + codexStarted + codexPrompt
+	claudeWait := ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 10 * time.Second}
 	cases := []struct {
 		name          string
 		file          string
 		before, after string
+		failFirstPoll bool
 		req           ReadRequest
 		want          string
 		wantSleeps    int
 	}{
-		{"claude", claudeName, claudeMid, claudeMid + claudeText("All pass.") + claudeEnd,
-			ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 10 * time.Second}, "All pass.", 1},
-		{"codex found by folder", codexName, codexMid, codexMid + codexText("All pass.") + codexEnd,
+		{"claude", claudeName, claudeMid, claudeMid + claudeText("All pass.") + claudeEnd, false,
+			claudeWait, "All pass.", 1},
+		{"codex found by folder", codexName, codexMid, codexMid + codexText("All pass.") + codexEnd, false,
 			ReadRequest{Provider: Codex, Folder: "/tmp/app", StartedAt: codexStart, AwaitEnd: 10 * time.Second}, "All pass.", 1},
-		{"no text before the end", claudeName, claudePrompt, claudePrompt + claudeText("All pass.") + claudeEnd,
-			ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 10 * time.Second}, "All pass.", 1},
-		// An empty after makes every copy after the first one fail.
-		{"a copy fails", claudeName, claudeMid, "",
-			ReadRequest{Provider: Claude, CLISessionID: claudeID, AwaitEnd: 10 * time.Second}, "Running the tests now.", 1},
-		{"no wait asked", claudeName, claudeMid, claudeMid + claudeText("All pass.") + claudeEnd,
+		{"no text before the end", claudeName, claudePrompt, claudePrompt + claudeText("All pass.") + claudeEnd, false,
+			claudeWait, "All pass.", 1},
+		{"a turn from a task notification", claudeName, claudeNotified, claudeNotified + claudeText("All pass.") + claudeEnd, false,
+			claudeWait, "All pass.", 1},
+		{"a copy fails once", claudeName, claudeMid, claudeMid + claudeText("All pass.") + claudeEnd, true,
+			claudeWait, "All pass.", 2},
+		{"no wait asked", claudeName, claudeMid, claudeMid + claudeText("All pass.") + claudeEnd, false,
 			ReadRequest{Provider: Claude, CLISessionID: claudeID}, "Running the tests now.", 0},
 	}
 	for _, tc := range cases {
@@ -230,7 +236,8 @@ func TestLastAnswerAwaitsTheTurnEnd(t *testing.T) {
 			}
 			sleeps++
 			f.remote[tc.file] = tc.after
-			if tc.after == "" {
+			f.stderr = nil
+			if tc.failFirstPoll && sleeps == 1 {
 				f.stderr = map[string]string{"cp": "Error: connection refused"}
 			}
 			return nil

@@ -42,9 +42,9 @@ const startSlack = 5 * time.Second
 //
 // With req.AwaitEnd set, LastAnswer copies the transcript again until it
 // shows the end of the last turn. Claude writes a turn_duration record there
-// and Codex a task_complete or turn_aborted record. When the record does not
-// come within req.AwaitEnd, or a copy fails, LastAnswer returns what the last
-// good copy had.
+// and Codex a task_complete or turn_aborted record. A copy that fails is
+// tried again. When the record does not come within req.AwaitEnd,
+// LastAnswer returns what the last good copy had.
 //
 // The Answer also has the messages that were typed into the CLI, with and
 // without ErrNoAnswer.
@@ -133,15 +133,15 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 	waitCtx, cancel := context.WithTimeout(ctx, req.AwaitEnd)
 	defer cancel()
 	for !found.ended && c.sleep(waitCtx, pollInterval) == nil {
-		// The read must see the new copy only, never the old one.
-		if os.Remove(found.path) != nil || copyFiles(waitCtx, byID(id)) != nil {
-			break
+		// The read must see the new copy only, never the old one. A failed
+		// copy is tried again at the next poll.
+		os.Remove(found.path)
+		if copyFiles(waitCtx, byID(id)) != nil {
+			continue
 		}
-		t, err := readTranscript(found.path)
-		if err != nil {
-			break
+		if t, err := readTranscript(found.path); err == nil {
+			found = &t
 		}
-		found = &t
 	}
 
 	answer := Answer{Text: found.answer, CLISessionID: id, Prompts: found.prompts}
@@ -214,10 +214,14 @@ func readTranscript(path string) (transcript, error) {
 				content, t.ended = line.Message.Content, false
 			case codexMessage && line.Payload.Role == "assistant" && line.Payload.Phase != "commentary":
 				content = line.Payload.Content
-			// Claude gives a typed message the origin "human". Tool results,
-			// notes, commands and their output have no origin.
-			case line.Type == "user" && !line.IsSidechain && line.Origin.Kind == "human":
-				content, prompt, t.ended = line.Message.Content, true, false
+			// A Claude line with an origin starts a turn. A typed message has
+			// the origin "human". Tool results, notes, commands and their
+			// output have no origin.
+			case line.Type == "user" && !line.IsSidechain && line.Origin.Kind != "":
+				t.ended = false
+				if line.Origin.Kind == "human" {
+					content, prompt = line.Message.Content, true
+				}
 			case codexMessage && line.Payload.Role == "user":
 				content, prompt = line.Payload.Content, true
 			}
