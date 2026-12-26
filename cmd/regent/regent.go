@@ -32,7 +32,7 @@ Usage:
   regent read ID
   regent send [--prompt NAME] ID [TEXT...]
   regent stop ID...
-  regent notify [--session ID] TEXT...
+  regent notify [--session ID] [--option TEXT]... TEXT...
   regent bridge
   regent job add --cron SPEC [--host H] --provider claude|codex --folder DIR --prompt NAME JOB
   regent job ls
@@ -44,6 +44,8 @@ Every command takes --config FILE. The default is $REGENT_CONFIG, then
 $XDG_CONFIG_HOME/regent/config.toml, then ~/.config/regent/config.toml.
 An ID can be shortened to a prefix that only one session has.
 notify and bridge read telegram.toml from the folder of the config file.
+The text of notify is Markdown. Each --option is a button that types its
+text into the session.
 
 A call from inside a session that regent started comes from that session.
 Any other call comes from main. A lead or a worker can start only a worker.
@@ -197,6 +199,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	var all bool
 	var promptName, cronSpec string
 	var notifySession string
+	var options []string
 	switch name {
 	case "start":
 		fs.StringVar(&opts.host, "host", "", "host `name` from the config")
@@ -216,6 +219,10 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		fs.StringVar(&promptName, "prompt", "", "the prompt file `name`.md is the brief of the session")
 	case "notify":
 		fs.StringVar(&notifySession, "session", "", "`id` of the session the text is about, by default the session that calls")
+		fs.Func("option", "`text` of a button under the message, a tap sends it to the session (repeatable)", func(text string) error {
+			options = append(options, text)
+			return nil
+		})
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -254,6 +261,10 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		problem = "job run needs one JOB"
 	case name == "notify" && strings.TrimSpace(strings.Join(fs.Args(), " ")) == "":
 		problem = "notify needs the text"
+	case name == "notify" && slices.ContainsFunc(fs.Args(), isNotifyFlag):
+		// flag stops at the first word of the text, so a later flag would go
+		// out as text.
+		problem = "flags go before the text"
 	}
 	if problem != "" {
 		fmt.Fprintln(stderr, "regent:", problem)
@@ -309,7 +320,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		if name == "bridge" {
 			return a.bridge(ctx, ch, stderr)
 		}
-		return a.notify(ctx, ch, notifySession, strings.Join(fs.Args(), " "))
+		return a.notify(ctx, ch, notifySession, strings.Join(fs.Args(), " "), options)
 	case "stop":
 		return a.stop(ctx, fs.Args())
 	case "job add":
@@ -359,6 +370,16 @@ func (a *app) hostAndProvider(name, providerName string) (config.Host, session.P
 			host.Name, provider, strings.Join(host.Providers, " and "))
 	}
 	return host, provider, nil
+}
+
+// isNotifyFlag reports whether word is a flag of notify, like "--option",
+// "-session" or "--option=Yes".
+func isNotifyFlag(word string) bool {
+	if !strings.HasPrefix(word, "-") {
+		return false
+	}
+	name, _, _ := strings.Cut(strings.TrimLeft(word, "-"), "=")
+	return name == "option" || name == "session" || name == "config"
 }
 
 // startOptions are the flags of start and the brief that follows them.

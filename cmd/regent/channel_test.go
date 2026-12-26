@@ -138,6 +138,48 @@ func TestNotifyFromASessionIsAboutThatSession(t *testing.T) {
 	}
 }
 
+func TestNotifyOptions(t *testing.T) {
+	e := newEnv(t)
+	e.seed(row("aaaaaa", "personal", "working"))
+	e.fake.statuses = map[string]session.Status{"block:aaaaaa": {State: session.StateIdle}}
+
+	e.mustRun("notify", "--session", "aaa", "--option", "Fix them", "--option", "Stop", "the", "tests", "fail")
+
+	if want := []string{"[aaaaaa] the tests fail"}; !slices.Equal(e.ch.sent, want) {
+		t.Errorf("sent = %q, want %q", e.ch.sent, want)
+	}
+	if want := "Fix them=send aaaaaa Fix them, Stop=send aaaaaa Stop"; e.ch.buttons[0] != want {
+		t.Errorf("buttons = %q, want %q", e.ch.buttons[0], want)
+	}
+
+	// A tap on an option is typed into the session as a text of the user.
+	answers := e.bridge(channel.Message{Text: "send aaaaaa Fix them"})
+	if want := []string{"[aaaaaa] sent to aaaaaa"}; !slices.Equal(answers, want) {
+		t.Errorf("answers = %q, want %q", answers, want)
+	}
+	if want := []sentText{{personalServer, "block:aaaaaa", session.Codex, "[user]", "Fix them"}}; !slices.Equal(e.fake.sent, want) {
+		t.Errorf("typed = %+v, want %+v", e.fake.sent, want)
+	}
+
+	// An option needs a session. A call from the shell has none.
+	if _, stderr, code := e.regent("notify", "--option", "Yes", "hello"); code != 1 || !strings.Contains(stderr, "an option needs a session") {
+		t.Errorf("no session: exit %d, stderr %q", code, stderr)
+	}
+	for _, args := range [][]string{
+		{"notify", "--session", "aaa", "hello", "--option", "Yes"},
+		{"notify", "hello", "-session=aaa"},
+	} {
+		if _, stderr, code := e.regent(args...); code != 2 || !strings.Contains(stderr, "flags go before the text") {
+			t.Errorf("%q: exit %d, stderr %q", args, code, stderr)
+		}
+	}
+	// A dash in the text is no flag.
+	e.mustRun("notify", "--session", "aaa", "use", "-v", "or", "--verbose")
+	if len(e.ch.sent) != 3 || e.ch.sent[2] != "[aaaaaa] use -v or --verbose" {
+		t.Errorf("sent = %q, want no message for a refused call", e.ch.sent)
+	}
+}
+
 func TestNotifyLinksThePartThatWentOut(t *testing.T) {
 	e := newEnv(t)
 	e.seed(row("aaaaaa", "work", "working"))

@@ -317,6 +317,12 @@ A session that calls `notify` with no `--session` means itself, so its message s
 
 The text is Markdown, so a table, a list or a code block shows the way it does on GitHub. Lines with no empty line between them are one paragraph.
 
+With `--option` the message gets a button for each answer you can give. A tap types the text of the button into the session, the same as a reply does. An option needs a session. Its text can have up to 52 bytes. Flags go before the text.
+
+```bash
+regent notify --session 3fa --option "Fix them" --option "Stop" "the tests fail, what now?"
+```
+
 An empty text is refused. A text that is too long for one Telegram message arrives as several messages.
 
 ### bridge

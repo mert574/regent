@@ -67,8 +67,12 @@ func openTelegram(configFile string) (channel.Channel, error) {
 // which can be a prefix, the text starts with the full id and a reply to it
 // goes into that session. With no session id the text is about the session
 // that calls. A call by the operator with no session id is about no session.
-// The text is Markdown.
-func (a *app) notify(ctx context.Context, ch channel.Channel, sessionID, text string) error {
+//
+// The text is Markdown. Every option becomes a button under it. A tap on the
+// button types the option into the session, so options need a session. The
+// button runs "send ID OPTION". Telegram allows 64 bytes for that, which
+// leaves 52 bytes for the option.
+func (a *app) notify(ctx context.Context, ch channel.Channel, sessionID, text string, options []string) error {
 	if sessionID == "" {
 		sessionID = a.from.id
 	} else {
@@ -78,7 +82,14 @@ func (a *app) notify(ctx context.Context, ch channel.Channel, sessionID, text st
 		}
 		sessionID = s.ID
 	}
-	if err := a.tell(ctx, ch, sessionID, text); err != nil {
+	if sessionID == "" && len(options) > 0 {
+		return errors.New("an option needs a session, pass --session")
+	}
+	var actions []channel.Action
+	for _, option := range options {
+		actions = append(actions, channel.Action{Label: option, Text: "send " + sessionID + " " + option})
+	}
+	if err := a.tell(ctx, ch, sessionID, text, actions...); err != nil {
 		return err
 	}
 	fmt.Fprintln(a.out, "notified")
