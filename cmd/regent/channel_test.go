@@ -167,6 +167,9 @@ func TestReplyGoesIntoTheSession(t *testing.T) {
 	if want := []string{"[aaaaaa] sent to aaaaaa"}; !slices.Equal(answers, want) {
 		t.Errorf("answers = %q, want %q", answers, want)
 	}
+	if want := "Read=read aaaaaa, Stop=stop aaaaaa, Sessions=ls"; e.ch.buttons[1] != want {
+		t.Errorf("buttons = %q, want %q", e.ch.buttons[1], want)
+	}
 
 	// The answer is linked too, so a reply to it reaches the same session.
 	e.bridge(channel.Message{ReplyTo: "m2", Text: "run them again"})
@@ -196,7 +199,7 @@ func TestBridgeCommands(t *testing.T) {
 		"block:bbbbbb": {State: session.StateIdle},
 		"block:cccccc": {State: session.StateBlocked, BlockedKind: "permission"},
 	}
-	e.fake.answer = session.Answer{Text: "all tests pass\n"}
+	e.fake.answer = session.Answer{Text: "# Result\n\nall tests pass\n"}
 
 	answers := e.bridge(
 		// A reply to a message with no link is read as a command.
@@ -204,7 +207,7 @@ func TestBridgeCommands(t *testing.T) {
 		// A phone keyboard starts a message with a capital letter.
 		channel.Message{Text: "Send bbb run the tests\n\nthen  commit"},
 		channel.Message{Text: "send ccc hello"},
-		channel.Message{Text: "stop aaa ffffff"},
+		channel.Message{Text: "stop aaa no_such"},
 		channel.Message{Text: "hello there"},
 		channel.Message{Text: "send bbb"},
 		channel.Message{Text: "Ls -a"},
@@ -214,17 +217,33 @@ func TestBridgeCommands(t *testing.T) {
 		t.Fatalf("answers = %q, want 8", answers)
 	}
 
-	rows := table(t, answers[0])
-	if got, want := strings.Join(rows["cccccc"], " "), "cccccc work claude worker blocked:permission hub - /src/app"; len(rows) != 3 || got != want {
-		t.Errorf("ls rows = %v", rows)
+	// ls is a Markdown table. The last column is the age, which depends on
+	// how fast the test runs.
+	ls := strings.Split(answers[0], "\n")
+	wantLs := []string{
+		"| ID | Kind | State | Host | Folder | Age |",
+		"|---|---|---|---|---|---|",
+		"| `aaaaaa` | worker | working | work | app | ",
+		"| `bbbbbb` | worker | idle | personal | app | ",
+		"| `cccccc` | worker | blocked:permission | work | app | ",
 	}
-	if rows := table(t, answers[6]); len(rows) != 4 || rows["dddddd"] == nil {
-		t.Errorf("ls -a rows = %v, want the stopped session too", rows)
+	if len(ls) != len(wantLs) {
+		t.Fatalf("ls = %q, want %d lines", ls, len(wantLs))
+	}
+	for i, want := range wantLs {
+		if !strings.HasPrefix(ls[i], want) {
+			t.Errorf("ls line %d = %q, want it to start with %q", i, ls[i], want)
+		}
+	}
+	if !strings.Contains(answers[6], "| `dddddd` | worker | stopped | work | app | ") {
+		t.Errorf("ls -a = %q, want the stopped session too", answers[6])
 	}
 	wantAnswers := []string{
 		"[bbbbbb] sent to bbbbbb",
 		"[cccccc] session cccccc is blocked:permission, answer the prompt in Rex first",
-		"aaaaaa stopped\nsession not found: ffffff",
+		// The output and the error are plain text, so the "_" is escaped
+		// and Markdown shows it as it is.
+		"aaaaaa stopped\n\nsession not found: no\\_such",
 	}
 	if !slices.Equal(answers[1:4], wantAnswers) {
 		t.Errorf("answers = %q, want %q", answers[1:4], wantAnswers)
@@ -234,8 +253,29 @@ func TestBridgeCommands(t *testing.T) {
 			t.Errorf("help = %q", help)
 		}
 	}
-	if answers[7] != "[bbbbbb] all tests pass" {
-		t.Errorf("answer to read = %q", answers[7])
+	// The answer of a session is Markdown and goes out as it is.
+	if want := "[bbbbbb]\n\n# Result\n\nall tests pass"; answers[7] != want {
+		t.Errorf("answer to read = %q, want %q", answers[7], want)
+	}
+
+	// Every answer has the buttons for the next step, so only a free text
+	// is typed.
+	wantButtons := []string{
+		"aaaaaa working=read aaaaaa, bbbbbb idle=read bbbbbb, cccccc blocked:permission=read cccccc, Refresh=ls",
+		"Read=read bbbbbb, Stop=stop bbbbbb, Sessions=ls",
+		"Read=read cccccc, Stop=stop cccccc, Sessions=ls",
+		"Sessions=ls",
+		"Sessions=ls",
+		"Sessions=ls",
+		// aaaaaa was stopped by now. A stopped session has no button.
+		"bbbbbb idle=read bbbbbb, cccccc blocked:permission=read cccccc, Refresh=ls -a",
+		"Read=read bbbbbb, Stop=stop bbbbbb, Sessions=ls",
+	}
+	if !slices.Equal(e.ch.buttons, wantButtons) {
+		t.Errorf("buttons = %q, want %q", e.ch.buttons, wantButtons)
+	}
+	if got, want := buttonsText(e.ch.menu), "List the sessions=ls, Show the commands=help"; got != want {
+		t.Errorf("menu = %q, want %q", got, want)
 	}
 
 	want := []sentText{{personalServer, "block:bbbbbb", session.Codex, "[user]", "run the tests\n\nthen  commit"}}

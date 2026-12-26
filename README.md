@@ -304,7 +304,7 @@ A tick can take longer than a minute, because a session needs up to 30 seconds t
 Sends a text to you through the channel and prints `notified`. With `--session ID` the text starts with the id of the session. Your reply to that message goes into the session.
 
 ```bash
-regent notify --session 3fa the tests fail, should I fix them or stop?
+regent notify --session 3fa "the tests fail, should I fix them or stop?"
 ```
 
 This is the message you get.
@@ -314,6 +314,8 @@ This is the message you get.
 ```
 
 A session that calls `notify` with no `--session` means itself, so its message starts with its own id. That is how a session asks you something. Your reply is typed into the session that asked. A call from your shell with no `--session` is about no session and has no id in front.
+
+The text is Markdown, so a table, a list or a code block shows the way it does on GitHub. Lines with no empty line between them are one paragraph.
 
 An empty text is refused. A text that is too long for one Telegram message arrives as several messages.
 
@@ -337,7 +339,19 @@ send 3fa now run the whole test suite
 stop 3fa91c b07
 ```
 
-The text after `send ID` keeps its line breaks. The answer is what the command prints on the command line, or its error. An answer to `read` or `send` starts with the id of the session, so you can reply to it too.
+The text after `send ID` keeps its line breaks. The answer is what the command prints on the command line or its error. Only `ls` answers with a table of its own, which is shown below. An answer to `read` or `send` starts with the id of the session, so you can reply to it too.
+
+You rarely have to type a command, because every answer has buttons under it.
+
+| Answer | Buttons |
+|---|---|
+| `ls` | one that reads each live session and `Refresh` |
+| `read`, `send`, a reply | `Read`, `Stop` and `Sessions` |
+| `stop`, the help text | `Sessions` |
+
+`Stop` stops the session at once and does not ask first. The menu of the bot has `/ls` and `/help`. The bridge sets it when it starts.
+
+Answers are rich messages. `ls` is a table with the id, kind, state, host, folder name and age of each session. `read` shows the Markdown of the session with its tables and code blocks. When Telegram refuses a rich message, the bridge sends the same text as a plain message. Telegram finds no links of its own in a rich message, so a path like `/tmp` or a URL stays plain text.
 
 A message that is no command gets a short help text. That goes for a photo, a voice message and a sticker too.
 
