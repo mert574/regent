@@ -66,8 +66,8 @@ func openTelegram(configFile string) (channel.Channel, error) {
 
 // notify sends text to the user and prints "notified". With a session id,
 // which can be a prefix, the text starts with the name and the full id of the
-// session, and a reply to it goes into that session. With no session id the text is about the session
-// that calls. A call by the operator with no session id is about no session.
+// session, and a reply to it goes into that session. With no session id the
+// text is about the session that calls. A call by the operator with no session id is about no session.
 //
 // The text is Markdown. Every option becomes a button under it. A tap on the
 // button types the option into the session, so options need a session. The
