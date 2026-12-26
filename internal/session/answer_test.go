@@ -50,7 +50,7 @@ func TestLastAnswerClaude(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != (Answer{Text: wantAnswer, CLISessionID: claudeID}) {
+	if got.Text != wantAnswer || got.CLISessionID != claudeID {
 		t.Fatalf("got %+v", got)
 	}
 	if len(f.calls) != 1 {
@@ -71,7 +71,7 @@ func TestLastAnswerCodexWithID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != (Answer{Text: wantAnswer, CLISessionID: codexID}) {
+	if got.Text != wantAnswer || got.CLISessionID != codexID {
 		t.Fatalf("got %+v", got)
 	}
 	wantCall(t, f.calls[0], "cp", ":.codex/sessions/*/*/*/rollout-*-"+codexID+".jsonl", copyDir(f.calls[0])+"/")
@@ -91,7 +91,7 @@ func TestLastAnswerFindsTheCodexSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != (Answer{Text: wantAnswer, CLISessionID: codexID}) {
+	if got.Text != wantAnswer || got.CLISessionID != codexID {
 		t.Fatalf("got %+v", got)
 	}
 	// It looks at three minutes, from 5 seconds before the start.
@@ -127,7 +127,7 @@ func TestLastAnswerLooksAtTheWholeDayNext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != (Answer{Text: wantAnswer, CLISessionID: codexID}) {
+	if got.Text != wantAnswer || got.CLISessionID != codexID {
 		t.Fatalf("got %+v", got)
 	}
 	last := f.calls[len(f.calls)-1]
@@ -157,8 +157,51 @@ func TestLastAnswerNoAnswerYet(t *testing.T) {
 		if !errors.Is(err, ErrNoAnswer) {
 			t.Fatalf("%s: err = %v", tc.name, err)
 		}
-		if got != (Answer{CLISessionID: tc.wantID}) {
+		if got.Text != "" || got.CLISessionID != tc.wantID {
 			t.Fatalf("%s: got %+v", tc.name, got)
+		}
+	}
+}
+
+// The fixtures have the shapes of real transcripts with a launch prompt, a
+// typed message, a tagged one, a /goal and a paste.
+func TestLastAnswerPrompts(t *testing.T) {
+	at := func(s string) time.Time {
+		v, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	name, _ := rollout(codexID, "/home/me", codexStart)
+	tests := []struct {
+		provider Provider
+		id, path string
+		fixture  string
+		answer   string
+		want     []Prompt
+	}{
+		{Claude, claudeID, ".claude/projects/-home-me/" + claudeID + ".jsonl", "claude-prompts.jsonl", "What would you like me to do with it?", []Prompt{
+			{"[main] say only the word kiwi, run no tools", at("2026-12-26T09:46:40.100Z")},
+			{"say only the word apple, run no tools", at("2026-12-26T09:47:04.741Z")},
+			{"[lead abc123] say only the word pear, run no tools", at("2026-12-26T09:47:21.274Z")},
+			{"line one of a paste\nline two", at("2026-12-26T09:48:01.500Z")},
+		}},
+		{Codex, codexID, name, "codex-prompts.jsonl", "plum", []Prompt{
+			{"[main] You are a session started by regent.", at("2026-12-26T09:42:50.834Z")},
+			{"say only the word apple", at("2026-12-26T09:43:59.683Z")},
+			{"[main] say only the word pear", at("2026-12-26T09:44:26.782Z")},
+			{"/goal you said the word plum", at("2026-12-26T09:44:53.874Z")},
+		}},
+	}
+	for _, tt := range tests {
+		f := &fakeRex{remote: map[string]string{tt.path: fixture(t, tt.fixture)}}
+		got, err := f.control().LastAnswer(context.Background(), ReadRequest{Provider: tt.provider, CLISessionID: tt.id})
+		if err != nil || got.Text != tt.answer {
+			t.Errorf("%s: answer %q, %v", tt.provider, got.Text, err)
+		}
+		if !reflect.DeepEqual(got.Prompts, tt.want) {
+			t.Errorf("%s: prompts\n got %q\nwant %q", tt.provider, got.Prompts, tt.want)
 		}
 	}
 }

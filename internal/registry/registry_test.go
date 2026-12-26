@@ -131,6 +131,31 @@ func TestSetCLISessionID(t *testing.T) {
 	}
 }
 
+func TestWatcherFields(t *testing.T) {
+	st := openTemp(t)
+	tick(st)
+	mustCreate(t, st, sample("abc123"))
+	before, _ := st.Get(ctx, "abc123")
+
+	typed := time.Date(2026, 12, 26, 9, 47, 4, 741_000_000, time.UTC)
+	for _, err := range []error{
+		st.SetDriver(ctx, "abc123", DriverUser),
+		st.SetHandled(ctx, "abc123", "answer:1f2e"),
+		st.SetLastInput(ctx, "abc123", typed),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := st.Get(ctx, "abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Driver != DriverUser || got.Handled != "answer:1f2e" || !got.LastInput.Equal(typed) || !got.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Errorf("got %+v", got)
+	}
+}
+
 // A file of the first version has none of the added columns.
 func TestOpenAFileOfTheFirstVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "regent.db")

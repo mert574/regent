@@ -1,0 +1,261 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mert574/regent/internal/channel"
+	"github.com/mert574/regent/internal/config"
+	"github.com/mert574/regent/internal/registry"
+	"github.com/mert574/regent/internal/session"
+)
+
+// watcher returns a watcher on the files of the env and the buffer it logs
+// to. Tailscale says every device is online.
+func (e *env) watcher() (*watcher, *bytes.Buffer) {
+	e.t.Helper()
+	cfg, err := config.Load(e.configPath)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	a := &app{cfg: cfg, store: e.store(), ctl: e.fake, out: io.Discard, from: senderFor(registry.Session{})}
+	var log bytes.Buffer
+	w := newWatcher(a, &log, func() (channel.Channel, error) { return &e.ch, nil })
+	w.peers = func(context.Context) (map[string]bool, error) { return map[string]bool{"laptop": true}, nil }
+	return w, &log
+}
+
+// state sets the state Rex reports for the session with the given id.
+func (e *env) state(id, state string) {
+	if e.fake.statuses == nil {
+		e.fake.statuses = map[string]session.Status{}
+	}
+	e.fake.statuses["block:"+id] = session.Status{State: state}
+}
+
+// watched returns a session for the watcher tests. Its CLI session id is its
+// id, so the fake reads the answer that is set for it.
+func watched(id string, kind registry.Kind, parent string) registry.Session {
+	s := row(id, "work", session.StateWorking)
+	s.Kind, s.ParentID, s.CLISessionID = kind, parent, id
+	return s
+}
+
+// reads returns how often the transcript of the session was read.
+func (e *env) reads(id string) int {
+	n := 0
+	for _, req := range e.fake.readReqs {
+		if req.CLISessionID == id {
+			n++
+		}
+	}
+	return n
+}
+
+func (e *env) answer(id, text string, prompts ...session.Prompt) {
+	if e.fake.answers == nil {
+		e.fake.answers = map[string]session.Answer{}
+	}
+	e.fake.answers[id] = session.Answer{Text: text, CLISessionID: id, Prompts: prompts}
+}
+
+func TestWatchSendsTheAnswerToTheParent(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"))
+	e.state("aaaaaa", session.StateWorking)
+	e.state("bbbbbb", session.StateDone)
+	e.answer("bbbbbb", "DONE: the tests pass", session.Prompt{Text: "[lead aaaaaa] run the tests", At: time.Now()})
+	w, log := e.watcher()
+
+	// The lead is busy, so the answer waits.
+	w.tick(ctx)
+	if len(e.fake.sent) != 0 {
+		t.Fatalf("sent to a working parent: %+v", e.fake.sent)
+	}
+	e.state("aaaaaa", session.StateIdle)
+	w.tick(ctx)
+	want := sentText{workServer, "block:aaaaaa", session.Claude, "[worker bbbbbb]", "DONE: the tests pass"}
+	if len(e.fake.sent) != 1 || e.fake.sent[0] != want {
+		t.Fatalf("sent %+v, want %+v", e.fake.sent, want)
+	}
+	if got := e.reads("bbbbbb"); got != 1 {
+		t.Errorf("%d reads of the worker, want 1", got)
+	}
+	if got := log.String(); !strings.HasSuffix(got, "\nregent: watch: sent answer of bbbbbb to aaaaaa\n") {
+		t.Errorf("log = %q", got)
+	}
+
+	// Once is enough, also for a new watcher.
+	w.tick(ctx)
+	w2, _ := e.watcher()
+	w2.tick(ctx)
+	if len(e.fake.sent) != 1 {
+		t.Errorf("sent again: %+v", e.fake.sent)
+	}
+	if got := e.get("bbbbbb"); got.Driver != registry.DriverHub {
+		t.Errorf("driver = %q, the tagged prompt is not the user", got.Driver)
+	}
+}
+
+func TestWatchSendsToMainOrToTheUser(t *testing.T) {
+	e := newEnv(t)
+	e.appendConfig("[away]\ndevices = [\"laptop\"]\n")
+	e.seed(watched("aaaaaa", registry.KindLead, ""))
+	e.state("aaaaaa", session.StateDone)
+	e.answer("aaaaaa", "QUESTION: which host?")
+
+	// With no main the answer goes to the user and a reply goes into the lead.
+	w, _ := e.watcher()
+	w.tick(ctx)
+	if len(e.ch.sent) != 1 || e.ch.sent[0] != "[aaaaaa] QUESTION: which host?" || e.linked("m1") != "aaaaaa" {
+		t.Fatalf("channel got %q", e.ch.sent)
+	}
+
+	e.seed(watched("cccccc", registry.KindMain, ""), watched("dddddd", registry.KindLead, ""))
+	e.state("cccccc", session.StateIdle)
+	e.state("dddddd", session.StateDone)
+	e.answer("cccccc", "I started a lead.")
+	e.answer("dddddd", "DONE: shipped")
+	// The user typed into main a minute ago, so the quiet time says away.
+	if err := e.store().SetLastInput(ctx, "cccccc", time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	w.tick(ctx)
+	want := sentText{workServer, "block:cccccc", session.Claude, "[lead dddddd]", "DONE: shipped\n\nThe user is at the computer."}
+	if len(e.fake.sent) != 1 || e.fake.sent[0] != want {
+		t.Fatalf("sent %+v, want %+v", e.fake.sent, want)
+	}
+
+	// Every device offline means away. The answer of main goes nowhere.
+	w.peers = func(context.Context) (map[string]bool, error) { return map[string]bool{"laptop": false}, nil }
+	e.state("dddddd", session.StateWorking)
+	w.tick(ctx)
+	e.state("dddddd", session.StateDone)
+	e.answer("dddddd", "DONE: shipped again")
+	w.tick(ctx)
+	if got := e.fake.sent[len(e.fake.sent)-1].text; got != "DONE: shipped again\n\nThe user is away. Ask with regent notify." || len(e.fake.sent) != 2 {
+		t.Errorf("sent %+v", e.fake.sent)
+	}
+
+	// A failed Tailscale call counts as online.
+	w.peers = func(context.Context) (map[string]bool, error) { return nil, errors.New("no tailscale") }
+	if w.isAway(ctx) {
+		t.Error("away after a failed Tailscale call")
+	}
+}
+
+func TestWatchFindsTheUser(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"), watched("cccccc", registry.KindMain, ""))
+	e.state("aaaaaa", session.StateIdle)
+	e.state("bbbbbb", session.StateDone)
+	e.state("cccccc", session.StateDone)
+	start := time.Now().Add(-time.Hour)
+	typed := start.Add(2 * time.Minute)
+	e.answer("bbbbbb", "done with what you asked",
+		session.Prompt{Text: "[lead aaaaaa] fix the parser", At: start},
+		session.Prompt{Text: "/goal the tests pass, or you have asked a question and wait for the answer", At: start.Add(time.Minute)},
+		session.Prompt{Text: "also fix the lexer", At: typed},
+		session.Prompt{Text: "[user] and the docs", At: typed.Add(time.Minute)})
+	e.answer("cccccc", "a lead runs", session.Prompt{Text: "start a lead for the parser", At: typed})
+	w, log := e.watcher()
+
+	w.tick(ctx)
+
+	worker := e.get("bbbbbb")
+	if worker.Driver != registry.DriverUser || !worker.LastInput.Equal(typed.Truncate(time.Millisecond)) {
+		t.Errorf("worker = %q %v, want user %v", worker.Driver, worker.LastInput, typed)
+	}
+	if main := e.get("cccccc"); main.Driver != registry.DriverHub || main.LastInput.IsZero() {
+		t.Errorf("main = %q %v, want the hub and the time of the input", main.Driver, main.LastInput)
+	}
+	if len(e.fake.sent) != 0 || len(e.ch.sent) != 0 {
+		t.Errorf("sent %+v and %q, want nothing", e.fake.sent, e.ch.sent)
+	}
+	if !strings.Contains(log.String(), "bbbbbb: the user typed in it") {
+		t.Errorf("log = %q", log.String())
+	}
+
+	// Handed back, the old typed message does not take it again.
+	e.mustRun("drive", "bbbbbb")
+	e.state("bbbbbb", session.StateWorking)
+	w.tick(ctx)
+	e.state("bbbbbb", session.StateDone)
+	e.answer("bbbbbb", "the lexer works", session.Prompt{Text: "also fix the lexer", At: typed})
+	w.tick(ctx)
+	if got := e.get("bbbbbb").Driver; got != registry.DriverHub {
+		t.Errorf("driver after drive = %q", got)
+	}
+	if len(e.fake.sent) != 1 || e.fake.sent[0].text != "the lexer works" {
+		t.Errorf("sent %+v", e.fake.sent)
+	}
+}
+
+func TestSendToASessionTheUserDrives(t *testing.T) {
+	e := newEnv(t)
+	lead := watched("aaaaaa", registry.KindLead, "")
+	lead.Token = "the-token-of-the-lead"
+	worker := watched("bbbbbb", registry.KindWorker, "aaaaaa")
+	worker.Driver = registry.DriverUser
+	e.seed(lead, worker)
+	e.state("bbbbbb", session.StateIdle)
+
+	e.sender = lead.Token
+	if _, stderr, code := e.regent("send", "bbbbbb", "go on"); code != 1 || !strings.Contains(stderr, "the user drives session bbbbbb") {
+		t.Errorf("from the lead: exit %d, stderr %q", code, stderr)
+	}
+	if _, stderr, code := e.regent("drive", "bbbbbb"); code != 1 || !strings.Contains(stderr, "a lead can not run drive") {
+		t.Errorf("drive from the lead: exit %d, stderr %q", code, stderr)
+	}
+	e.sender = ""
+	e.mustRun("send", "bbbbbb", "go on")
+	if len(e.fake.sent) != 1 {
+		t.Errorf("the operator could not send: %+v", e.fake.sent)
+	}
+}
+
+func TestWatchErrorAndGone(t *testing.T) {
+	e := newEnv(t)
+	e.seed(watched("aaaaaa", registry.KindLead, ""), watched("bbbbbb", registry.KindWorker, "aaaaaa"), watched("cccccc", registry.KindWorker, "aaaaaa"))
+	e.state("aaaaaa", session.StateWorking)
+	e.state("bbbbbb", session.StateError)
+	e.state("cccccc", session.StateGone)
+	w, _ := e.watcher()
+
+	w.tick(ctx)
+	// The gone session is not listed any more, and its line still waits.
+	e.state("aaaaaa", session.StateDone)
+	w.tick(ctx)
+	w.tick(ctx)
+
+	var got []string
+	for _, s := range e.fake.sent {
+		got = append(got, s.tag+" "+s.text)
+	}
+	want := []string{
+		"[worker bbbbbb] Session bbbbbb reported an error. Look at it in Rex.",
+		"[worker cccccc] Session cccccc is gone. Its Rex block no longer exists.",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if got := e.reads("bbbbbb") + e.reads("cccccc"); got != 0 {
+		t.Errorf("read %d transcripts, want none", got)
+	}
+}
+
+func TestWatchIsForMain(t *testing.T) {
+	e := newEnv(t)
+	lead := watched("aaaaaa", registry.KindLead, "")
+	lead.Token = "the-token-of-the-lead"
+	e.seed(lead)
+	e.sender = lead.Token
+	if _, stderr, code := e.regent("watch"); code != 1 || !strings.Contains(stderr, "a lead can not run watch") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+}

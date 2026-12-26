@@ -27,3 +27,8 @@ note      = "personal projects"
 # folder   = "~"         # optional, this is the default
 # model    = "opus"      # optional, by default the CLI picks
 # prompt   = "routing"   # optional, a named prompt that goes after the role text
+
+# How regent watch tells that you are away.
+# [away]
+# devices = ["laptop"]   # Tailscale host names of your computers, not the phone
+# quiet   = "5m"         # optional, this is the default

@@ -1,0 +1,380 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mert574/regent/internal/channel"
+	"github.com/mert574/regent/internal/registry"
+	"github.com/mert574/regent/internal/session"
+)
+
+// watchEvery is how long the watcher waits between two looks at the
+// sessions, unless --every says otherwise.
+const watchEvery = 10 * time.Second
+
+// tagRE matches a sender tag at the start of a text, with the space that
+// follows it.
+var tagRE = regexp.MustCompile(`^\[(main|user|(lead|worker) [0-9a-f]+)\] `)
+
+// watcher is the state of "regent watch" between two ticks. Only the
+// markers in the registry outlive the process.
+type watcher struct {
+	a *app
+	// log gets one line for each thing the watcher did.
+	log io.Writer
+	// open opens the channel the first time a text has to go to the user.
+	open func() (channel.Channel, error)
+	ch   channel.Channel
+	// peers reports for each Tailscale host name whether it is online.
+	peers func(ctx context.Context) (map[string]bool, error)
+	// seen has the state of each session at the last tick, by id. A session
+	// that is not in it counts as changed.
+	seen map[string]string
+	// pending has the texts that wait for their parent, by the id of the
+	// session they come from.
+	pending map[string]*forward
+	// away is the last away state that was printed. It is nil before the
+	// first one.
+	away *bool
+}
+
+// forward is a text from a session to its parent.
+type forward struct {
+	// from is the session the text comes from, as it was when the text was
+	// made.
+	from registry.Session
+	text string
+	// marker goes into the Handled field of from once the text went out.
+	marker string
+	// failed is the last error that was printed for this text.
+	failed string
+}
+
+// newWatcher returns a watcher with the real Tailscale and nothing seen yet.
+func newWatcher(a *app, log io.Writer, open func() (channel.Channel, error)) *watcher {
+	return &watcher{a: a, log: log, open: open, peers: tailscalePeers, seen: map[string]string{}, pending: map[string]*forward{}}
+}
+
+// watch runs a tick at once and then one every interval, until ctx is
+// cancelled. Then it returns nil. Only main and the operator can run it.
+func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, open func() (channel.Channel, error)) error {
+	if a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker {
+		return fmt.Errorf("a %s can not run watch", a.from.kind)
+	}
+	w := newWatcher(a, log, open)
+	for {
+		w.tick(ctx)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(every):
+		}
+	}
+}
+
+// tick looks at the sessions once. It works in these steps:
+//
+//  1. It asks Rex for the state of every live session, like ls does.
+//  2. For each session whose state changed since the last tick, it reads
+//     the transcript when the session is working or done. A message the
+//     user typed there makes the user its driver. A session of kind main
+//     stays with the hub. When the session is done, its last answer waits
+//     to go to its parent. An error or a gone session gets one short line
+//     instead. Nothing waits for a session of kind main, or for one the
+//     user drives.
+//  3. It sends every text that waits. The parent of a session is the
+//     session that started it. Without a live one it is the live session of
+//     kind main. A parent that is not idle or done gets nothing yet, and the
+//     text waits for the next tick. A text for main ends with a line that
+//     says whether the user is away. With no main at all the text goes to
+//     the user through the channel.
+//  4. It starts the waiting jobs, like "regent job tick" does.
+//
+// An answer is passed on once. The registry keeps a marker of the last
+// one, so a new watcher does not send it again.
+func (w *watcher) tick(ctx context.Context) {
+	live, err := w.a.store.List(ctx, false)
+	if err != nil {
+		w.logf("%v", err)
+		return
+	}
+	unsure, err := w.a.refreshStates(ctx, live)
+	if err != nil {
+		w.logf("%v", err)
+		return
+	}
+	listed := map[string]bool{}
+	for i := range live {
+		s := &live[i]
+		listed[s.ID] = true
+		if unsure[i] {
+			continue
+		}
+		if prev, known := w.seen[s.ID]; known && prev == s.State {
+			continue
+		}
+		w.seen[s.ID] = s.State
+		w.changed(ctx, s)
+	}
+	// A gone session is not listed after the tick that saw it go.
+	for id := range w.seen {
+		if !listed[id] {
+			delete(w.seen, id)
+		}
+	}
+
+	if len(w.pending) > 0 {
+		w.deliver(ctx, live)
+	}
+
+	jobs := *w.a
+	jobs.out = w.log
+	if _, err := jobs.startWaitingJobs(ctx); err != nil {
+		w.logf("%v", err)
+	}
+}
+
+// changed handles a session whose state changed. It can update s.
+func (w *watcher) changed(ctx context.Context, s *registry.Session) {
+	switch s.State {
+	case session.StateWorking, session.StateDone:
+		answer, err := w.a.lastAnswer(ctx, *s)
+		if err != nil && !errors.Is(err, session.ErrNoAnswer) {
+			w.logf("read %s: %v", s.ID, err)
+			// The next tick reads it again.
+			delete(w.seen, s.ID)
+			return
+		}
+		w.userInput(ctx, s, answer.Prompts)
+		if s.State == session.StateDone && answer.Text != "" {
+			w.queue(s, answer.Text, "answer:"+hash(answer.Text))
+		}
+	case session.StateError:
+		w.queue(s, fmt.Sprintf("Session %s reported an error. Look at it in Rex.", s.ID), "error")
+	case session.StateGone:
+		w.queue(s, fmt.Sprintf("Session %s is gone. Its Rex block no longer exists.", s.ID), "gone")
+	}
+}
+
+// userInput looks for a message the user typed into s after the last one
+// that was saved. It saves the time of the newest one and makes the user
+// the driver of s, unless s is of kind main.
+func (w *watcher) userInput(ctx context.Context, s *registry.Session, prompts []session.Prompt) {
+	var newest time.Time
+	for _, p := range prompts {
+		// The registry keeps milliseconds.
+		at := p.At.Truncate(time.Millisecond)
+		if at.After(s.LastInput) && at.After(newest) && typedByUser(p.Text) {
+			newest = at
+		}
+	}
+	if newest.IsZero() {
+		return
+	}
+	if err := w.a.store.SetLastInput(ctx, s.ID, newest); err != nil {
+		w.logf("%v", err)
+		return
+	}
+	s.LastInput = newest
+	if s.Kind == registry.KindMain || s.Driver == registry.DriverUser {
+		return
+	}
+	if err := w.a.store.SetDriver(ctx, s.ID, registry.DriverUser); err != nil {
+		w.logf("%v", err)
+		return
+	}
+	s.Driver = registry.DriverUser
+	delete(w.pending, s.ID)
+	w.logf("%s: the user typed in it, so regent stops driving it", s.ID)
+}
+
+// typedByUser reports whether a prompt was typed by the user. A prompt with
+// a sender tag came through regent. So did a /goal, which start types with
+// no tag.
+func typedByUser(text string) bool {
+	return !tagRE.MatchString(text) && !strings.HasPrefix(text, "/goal ")
+}
+
+// queue makes text wait for the parent of s, unless the marker says it went
+// out already. Nothing waits for main or for a session the user drives.
+func (w *watcher) queue(s *registry.Session, text, marker string) {
+	if s.Kind == registry.KindMain || s.Driver == registry.DriverUser || s.Handled == marker {
+		return
+	}
+	w.pending[s.ID] = &forward{from: *s, text: text, marker: marker}
+}
+
+// deliver sends the texts that wait. live has the states of this tick.
+func (w *watcher) deliver(ctx context.Context, live []registry.Session) {
+	away := w.isAway(ctx)
+	for _, id := range slices.Sorted(maps.Keys(w.pending)) {
+		f := w.pending[id]
+		parent, found := parentOf(f.from, live)
+		var err error
+		to := "the user"
+		switch {
+		case found && (parent.State != session.StateIdle && parent.State != session.StateDone || parent.Driver == registry.DriverUser):
+			continue
+		case found:
+			to = parent.ID
+			text := f.text
+			if parent.Kind == registry.KindMain {
+				text += "\n\n" + awayLine(away)
+			}
+			sender := *w.a
+			sender.from, sender.out = senderFor(f.from), io.Discard
+			err = sender.send(ctx, parent.ID, text)
+		default:
+			if w.ch == nil {
+				w.ch, err = w.open()
+			}
+			if err == nil {
+				err = w.a.tell(ctx, w.ch, f.from.ID, f.text)
+			}
+		}
+		if err == nil {
+			err = w.a.store.SetHandled(ctx, f.from.ID, f.marker)
+		}
+		if err != nil {
+			if err.Error() != f.failed {
+				w.logf("send %s to %s: %v", f.from.ID, to, err)
+				f.failed = err.Error()
+			}
+			continue
+		}
+		delete(w.pending, id)
+		w.logf("sent %s of %s to %s", strings.Split(f.marker, ":")[0], f.from.ID, to)
+	}
+}
+
+// parentOf returns the live session that gets the texts of s. That is its
+// parent, or the session of kind main when the parent is not live. It
+// reports false when there is neither.
+func parentOf(s registry.Session, live []registry.Session) (registry.Session, bool) {
+	var main *registry.Session
+	for i := range live {
+		p := &live[i]
+		if !isLive(p.State) || p.ID == s.ID {
+			continue
+		}
+		if s.ParentID != "" && p.ID == s.ParentID {
+			return *p, true
+		}
+		if p.Kind == registry.KindMain && main == nil {
+			main = p
+		}
+	}
+	if main == nil {
+		return registry.Session{}, false
+	}
+	return *main, true
+}
+
+// awayLine is the last line of a text for main.
+func awayLine(away bool) string {
+	if away {
+		return "The user is away. Ask with regent notify."
+	}
+	return "The user is at the computer."
+}
+
+// isAway reports whether the user is away and prints a line when that
+// changed. The user is away when the last message the user typed into any
+// session is older than the quiet time of the config, or when every device
+// of the config is offline in Tailscale. A failed Tailscale call counts as
+// online.
+func (w *watcher) isAway(ctx context.Context) bool {
+	all, err := w.a.store.List(ctx, true)
+	if err != nil {
+		w.logf("%v", err)
+	}
+	var last time.Time
+	for _, s := range all {
+		if s.LastInput.After(last) {
+			last = s.LastInput
+		}
+	}
+	away := time.Since(last) > w.a.cfg.Away.Quiet
+	if devices := w.a.cfg.Away.Devices; !away && len(devices) > 0 {
+		online, err := w.peers(ctx)
+		if err != nil {
+			w.logf("tailscale: %v", err)
+		} else {
+			away = !slices.ContainsFunc(devices, func(d string) bool { return online[d] })
+		}
+	}
+	if w.away == nil || *w.away != away {
+		w.away = &away
+		if away {
+			w.logf("the user is away")
+		} else {
+			w.logf("the user is at the computer")
+		}
+	}
+	return away
+}
+
+// tailscalePeers runs "tailscale status --json" and returns whether each
+// peer is online, by its host name.
+func tailscalePeers(ctx context.Context) (map[string]bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tailscale", "status", "--json").Output()
+	if err != nil {
+		return nil, err
+	}
+	var status struct {
+		Peer map[string]struct {
+			HostName string
+			Online   bool
+		}
+	}
+	if err := json.Unmarshal(out, &status); err != nil {
+		return nil, err
+	}
+	online := map[string]bool{}
+	for _, p := range status.Peer {
+		online[p.HostName] = online[p.HostName] || p.Online
+	}
+	return online, nil
+}
+
+// hash returns a short hash of text for a marker.
+func hash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:8])
+}
+
+// logf prints one line to the log of the watcher.
+func (w *watcher) logf(format string, args ...any) {
+	fmt.Fprintf(w.log, "regent: watch: "+format+"\n", args...)
+}
+
+// drive gives a session back to the hub, so regent drives it again. Only
+// main and the operator can run it.
+func (a *app) drive(ctx context.Context, id string) error {
+	if a.from.kind == registry.KindLead || a.from.kind == registry.KindWorker {
+		return fmt.Errorf("a %s can not run drive", a.from.kind)
+	}
+	s, err := a.store.Get(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := a.store.SetDriver(ctx, s.ID, registry.DriverHub); err != nil {
+		return err
+	}
+	fmt.Fprintln(a.out, s.ID, "driven by", registry.DriverHub)
+	return nil
+}

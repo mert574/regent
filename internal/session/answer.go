@@ -38,6 +38,9 @@ const startSlack = 5 * time.Second
 // For Claude an answer is text that Claude wrote itself. The text of its
 // subagents is left out. For Codex an answer is the message that closes a
 // turn. The notes Codex writes while it works are left out.
+//
+// The Answer also has the messages that were typed into the CLI, with and
+// without ErrNoAnswer.
 func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, error) {
 	dir, err := os.MkdirTemp("", "regent-")
 	if err != nil {
@@ -109,7 +112,7 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 		if found == nil {
 			continue
 		}
-		answer := Answer{Text: found.answer, CLISessionID: cmp.Or(req.CLISessionID, found.id)}
+		answer := Answer{Text: found.answer, CLISessionID: cmp.Or(req.CLISessionID, found.id), Prompts: found.prompts}
 		if answer.Text == "" {
 			return answer, ErrNoAnswer
 		}
@@ -125,6 +128,7 @@ type transcript struct {
 	folder    string
 	startedAt time.Time
 	answer    string // empty when the CLI has not answered yet
+	prompts   []Prompt
 }
 
 func readTranscript(path string) (transcript, error) {
@@ -140,8 +144,12 @@ func readTranscript(path string) (transcript, error) {
 		raw, readErr := r.ReadBytes('\n')
 		var line struct {
 			Type        string `json:"type"`
+			Timestamp   string `json:"timestamp"`
 			IsSidechain bool   `json:"isSidechain"` // Claude sets it on the lines of a subagent
-			Message     struct {
+			Origin      struct {
+				Kind string `json:"kind"`
+			} `json:"origin"` // Claude
+			Message struct {
 				Content json.RawMessage `json:"content"`
 			} `json:"message"` // Claude
 			Payload struct {
@@ -157,32 +165,58 @@ func readTranscript(path string) (transcript, error) {
 		// A line that does not parse is skipped. The CLI may still be writing the last one.
 		if json.Unmarshal(raw, &line) == nil {
 			var content json.RawMessage
-			switch {
+			prompt := false
+			switch codexMessage := line.Type == "response_item" && line.Payload.Type == "message"; {
 			case line.Type == "session_meta":
 				t.id, t.folder = line.Payload.ID, line.Payload.Cwd
 				t.startedAt, _ = time.Parse(time.RFC3339Nano, line.Payload.Timestamp)
 			case line.Type == "assistant" && !line.IsSidechain:
 				content = line.Message.Content
-			case line.Type == "response_item" && line.Payload.Type == "message" && line.Payload.Role == "assistant" && line.Payload.Phase != "commentary":
+			case codexMessage && line.Payload.Role == "assistant" && line.Payload.Phase != "commentary":
 				content = line.Payload.Content
+			// Claude gives a typed message the origin "human". Tool results,
+			// notes, commands and their output have no origin.
+			case line.Type == "user" && !line.IsSidechain && line.Origin.Kind == "human":
+				content, prompt = line.Message.Content, true
+			case codexMessage && line.Payload.Role == "user":
+				content, prompt = line.Payload.Content, true
 			}
-			var items []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal(content, &items)
-			var texts []string
-			for _, item := range items {
-				if item.Type == "text" || item.Type == "output_text" {
-					texts = append(texts, item.Text)
-				}
-			}
-			if answer := strings.Join(texts, "\n"); answer != "" {
-				t.answer = answer
+			text := contentText(content)
+			// Codex adds notes as user messages too. They start with a block
+			// like <environment_context> or with the AGENTS.md heading.
+			codexNote := line.Type == "response_item" && (strings.HasPrefix(text, "<") || strings.HasPrefix(text, "# AGENTS.md instructions"))
+			switch {
+			case text == "":
+			case prompt && !codexNote:
+				at, _ := time.Parse(time.RFC3339Nano, line.Timestamp)
+				t.prompts = append(t.prompts, Prompt{Text: text, At: at})
+			case !prompt:
+				t.answer = text
 			}
 		}
 		if readErr != nil {
 			return t, nil
 		}
 	}
+}
+
+// contentText returns the text of a message in a transcript. The content is
+// a string or a list of parts, and only the text parts count.
+func contentText(content json.RawMessage) string {
+	var s string
+	if json.Unmarshal(content, &s) == nil {
+		return s
+	}
+	var items []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(content, &items)
+	var texts []string
+	for _, item := range items {
+		if item.Type == "text" || item.Type == "output_text" || item.Type == "input_text" {
+			texts = append(texts, item.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
 }

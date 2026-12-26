@@ -16,8 +16,8 @@
 //
 // Only the providers of a host are required. The values above are the
 // defaults of the other keys, and a host has no server and no note by default.
-// The key handbook and the table orchestrator are not in the example. See
-// Config.Handbook and Orchestrator.
+// The key handbook and the tables orchestrator and away are not in the
+// example. See Config.Handbook, Orchestrator and Away.
 package config
 
 import (
@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -37,6 +38,7 @@ const (
 	defaultPrompts     = "~/.config/regent/prompts"
 	defaultMaxChildren = 6
 	defaultMaxSessions = 4
+	defaultQuiet       = 5 * time.Minute
 )
 
 var knownProviders = []string{"claude", "codex"}
@@ -83,6 +85,21 @@ type Config struct {
 	Hosts map[string]Host `toml:"hosts"`
 	// Orchestrator holds the settings of the orchestrator chat.
 	Orchestrator Orchestrator `toml:"orchestrator"`
+	// Away says how the watcher tells that the user is away.
+	Away Away `toml:"away"`
+}
+
+// Away is the [away] table. The user counts as away when every device is
+// offline in Tailscale, or when the last message the user typed into a
+// session is older than Quiet.
+type Away struct {
+	// Devices are the Tailscale host names of the computers of the user. A
+	// phone is not one of them. With no devices only Quiet counts.
+	Devices []string `toml:"devices"`
+	// Quiet is how long the user may type nothing and still count as at
+	// the computer. It is 5 minutes when it is left out. In the file it is a
+	// text like "5m".
+	Quiet time.Duration `toml:"quiet"`
 }
 
 // Orchestrator is the [orchestrator] table. It says where and how
@@ -157,6 +174,9 @@ func Load(path string) (*Config, error) {
 	}
 	if cfg.MaxChildren == 0 {
 		cfg.MaxChildren = defaultMaxChildren
+	}
+	if cfg.Away.Quiet == 0 {
+		cfg.Away.Quiet = defaultQuiet
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Hosts)) {

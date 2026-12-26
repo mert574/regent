@@ -11,6 +11,8 @@
 //	regent notify [--session ID] [--option TEXT]... TEXT...
 //	regent bridge
 //	regent orchestrator
+//	regent watch [--every 10s]
+//	regent drive ID
 //	regent job add --cron SPEC [--host H] --provider claude|codex --folder DIR --prompt NAME JOB
 //	regent job ls
 //	regent job rm JOB...

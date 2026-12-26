@@ -35,6 +35,8 @@ Usage:
   regent notify [--session ID] [--option TEXT]... TEXT...
   regent bridge
   regent orchestrator
+  regent watch [--every 10s]
+  regent drive ID
   regent job add --cron SPEC [--host H] --provider claude|codex --folder DIR --prompt NAME JOB
   regent job ls
   regent job rm JOB...
@@ -54,7 +56,9 @@ and only on a model without "fable" in its name.
 
 orchestrator starts the chat you talk to, a session of kind main, with the
 [orchestrator] table of the config. When one is live it prints its id.
-Only main can run it.
+watch passes the answer of a finished session to its parent and starts the
+waiting jobs. A session the user typed in gets nothing from regent until
+"regent drive ID" hands it back. Only main can run these three.
 
 A job starts a session with a named prompt at the times of its cron spec.
 SPEC has the five cron fields in local time. It can also be a word like
@@ -183,7 +187,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	}
 	name, args := args[0], args[1:]
 	switch name {
-	case "start", "ls", "hosts", "read", "send", "stop", "notify", "bridge", "orchestrator":
+	case "start", "ls", "hosts", "read", "send", "stop", "notify", "bridge", "orchestrator", "watch", "drive":
 	case "job":
 		if len(args) == 0 || !slices.Contains([]string{"add", "ls", "rm", "run", "tick"}, args[0]) {
 			fmt.Fprintf(stderr, "regent: job needs add, ls, rm, run or tick\n\n%s", usage)
@@ -206,6 +210,7 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 	var promptName, cronSpec string
 	var notifySession string
 	var options []string
+	var every time.Duration
 	switch name {
 	case "start":
 		fs.StringVar(&opts.host, "host", "", "host `name` from the config")
@@ -216,6 +221,8 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		fs.StringVar(&opts.model, "model", "", "model `name` for the CLI, by default the CLI picks")
 	case "ls":
 		fs.BoolVar(&all, "a", false, "show stopped and gone sessions too")
+	case "watch":
+		fs.DurationVar(&every, "every", watchEvery, "how long to wait between two looks at the sessions")
 	case "send":
 		fs.StringVar(&promptName, "prompt", "", "send the prompt file `name`.md in place of a text")
 	case "job add":
@@ -248,6 +255,10 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		problem = "the goal must be one line"
 	case name == "read" && fs.NArg() != 1:
 		problem = "read needs one ID"
+	case name == "drive" && fs.NArg() != 1:
+		problem = "drive needs one ID"
+	case name == "watch" && every <= 0:
+		problem = "--every must be more than 0"
 	case strings.Contains(promptName, "/"):
 		problem = "the name of a prompt has no / in it"
 	case name == "send" && promptName != "" && fs.NArg() != 1:
@@ -332,6 +343,10 @@ func dispatch(ctx context.Context, args []string, senderToken string, stdout, st
 		return a.stop(ctx, fs.Args())
 	case "orchestrator":
 		return a.orchestrator(ctx)
+	case "watch":
+		return a.watch(ctx, every, stderr, func() (channel.Channel, error) { return openChannel(*configPath) })
+	case "drive":
+		return a.drive(ctx, fs.Arg(0))
 	case "job add":
 		return a.jobAdd(ctx, registry.Job{
 			Name:     fs.Arg(0),
@@ -664,22 +679,7 @@ func (a *app) read(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	host, err := a.cfg.Host(s.Host)
-	if err != nil {
-		return err
-	}
-	answer, err := a.ctl.LastAnswer(ctx, session.ReadRequest{
-		Server:       host.Server,
-		Provider:     session.Provider(s.Provider),
-		CLISessionID: s.CLISessionID,
-		Folder:       s.Folder,
-		StartedAt:    s.CreatedAt,
-	})
-	if answer.CLISessionID != "" && answer.CLISessionID != s.CLISessionID {
-		if err := a.store.SetCLISessionID(ctx, s.ID, answer.CLISessionID); err != nil {
-			return err
-		}
-	}
+	answer, err := a.lastAnswer(ctx, s)
 	if errors.Is(err, session.ErrNoAnswer) {
 		return fmt.Errorf("session %s has not answered yet", s.ID)
 	}
@@ -690,9 +690,34 @@ func (a *app) read(ctx context.Context, id string) error {
 	return nil
 }
 
+// lastAnswer reads the transcript of s. It saves the session id of the CLI
+// when the read found a new one.
+func (a *app) lastAnswer(ctx context.Context, s registry.Session) (session.Answer, error) {
+	host, err := a.cfg.Host(s.Host)
+	if err != nil {
+		return session.Answer{}, err
+	}
+	answer, err := a.ctl.LastAnswer(ctx, session.ReadRequest{
+		Server:       host.Server,
+		Provider:     session.Provider(s.Provider),
+		CLISessionID: s.CLISessionID,
+		Folder:       s.Folder,
+		StartedAt:    s.CreatedAt,
+	})
+	if answer.CLISessionID != "" && answer.CLISessionID != s.CLISessionID {
+		if err := a.store.SetCLISessionID(ctx, s.ID, answer.CLISessionID); err != nil {
+			return answer, err
+		}
+	}
+	return answer, err
+}
+
 // send types the tag of the sender and text into a session and presses
 // Enter. It asks Rex for the state first and saves it. A blocked session gets
 // no text, because the text and the Enter would answer the prompt it waits at.
+//
+// A session the user drives gets nothing from another session. The operator
+// and fromUser are the user, so their text still goes in.
 func (a *app) send(ctx context.Context, id, text string) error {
 	s, err := a.store.Get(ctx, id)
 	if err != nil {
@@ -700,6 +725,9 @@ func (a *app) send(ctx context.Context, id, text string) error {
 	}
 	if !isLive(s.State) {
 		return fmt.Errorf("session %s is %s", s.ID, s.State)
+	}
+	if s.Driver == registry.DriverUser && a.from.id != "" {
+		return fmt.Errorf("the user drives session %s, so it gets nothing until the user hands it back", s.ID)
 	}
 	host, err := a.cfg.Host(s.Host)
 	if err != nil {

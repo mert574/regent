@@ -127,6 +127,20 @@ type Answer struct {
 	// CLISessionID is the id the CLI knows the session by. Save it and pass it
 	// in the next ReadRequest.
 	CLISessionID string
+	// Prompts are the messages that were typed into the CLI, oldest first.
+	// The first message of the session is one of them. What the CLI adds on
+	// its own is left out. That is tool results, notes about the folder and
+	// the output of commands. A typed command, like /goal in Claude, is left
+	// out too. In Codex it is a prompt like any other.
+	Prompts []Prompt
+}
+
+// Prompt is one message that was typed into a CLI.
+type Prompt struct {
+	// Text is the message as the CLI saved it.
+	Text string
+	// At is the time the CLI saved it, by the clock of its machine.
+	At time.Time
 }
 
 // ErrNoAnswer is returned by LastAnswer when the session has no answer yet.

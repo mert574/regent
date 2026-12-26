@@ -90,6 +90,12 @@ type Session struct {
 	// environment, and a regent call that carries it comes from that session.
 	// It is empty in a record made before tokens existed.
 	Token string
+	// Handled names the last thing the watcher passed on from the session,
+	// like an answer. It is empty until then.
+	Handled string
+	// LastInput is the time of the last message the user typed into the
+	// session, by the clock of its host. It is zero until then.
+	LastInput time.Time
 	// CreatedAt is the time Create saved the record.
 	CreatedAt time.Time
 	// UpdatedAt is the time State or BlockedKind last changed.
@@ -120,7 +126,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 	created_at     TEXT NOT NULL,
 	updated_at     TEXT NOT NULL,
 	token          TEXT NOT NULL DEFAULT '',
-	model          TEXT NOT NULL DEFAULT ''
+	model          TEXT NOT NULL DEFAULT '',
+	handled        TEXT NOT NULL DEFAULT '',
+	last_input     TEXT NOT NULL DEFAULT ''
 )`
 
 // addedColumns are the columns of the sessions table that came after its
@@ -128,10 +136,12 @@ CREATE TABLE IF NOT EXISTS sessions (
 var addedColumns = []struct{ name, definition string }{
 	{"token", "TEXT NOT NULL DEFAULT ''"},
 	{"model", "TEXT NOT NULL DEFAULT ''"},
+	{"handled", "TEXT NOT NULL DEFAULT ''"},
+	{"last_input", "TEXT NOT NULL DEFAULT ''"},
 }
 
 const columns = `id, host, folder, provider, rex_session, rex_block, cli_session_id,
-	state, blocked_kind, kind, parent_id, driver, created_at, updated_at, token, model`
+	state, blocked_kind, kind, parent_id, driver, created_at, updated_at, token, model, handled, last_input`
 
 // timeLayout is UTC with a fixed width, so the saved text sorts by time.
 const timeLayout = "2006-01-02T15:04:05.000Z"
@@ -204,9 +214,10 @@ func (s *Store) Close() error {
 func (s *Store) Create(ctx context.Context, sess Session) error {
 	now := s.now().UTC().Format(timeLayout)
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sessions (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?)`,
+		`INSERT INTO sessions (`+columns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?)`,
 		sess.ID, sess.Host, sess.Folder, sess.Provider, sess.RexSession, sess.RexBlock, sess.CLISessionID,
-		sess.State, sess.BlockedKind, string(sess.Kind), sess.ParentID, string(sess.Driver), now, now, sess.Token, sess.Model)
+		sess.State, sess.BlockedKind, string(sess.Kind), sess.ParentID, string(sess.Driver), now, now, sess.Token, sess.Model,
+		sess.Handled, formatTime(sess.LastInput))
 	if err != nil {
 		return fmt.Errorf("create session %s: %w", sess.ID, err)
 	}
@@ -277,6 +288,35 @@ func (s *Store) SetCLISessionID(ctx context.Context, id, cliSessionID string) er
 	return err
 }
 
+// SetDriver saves who drives the session with the given id. UpdatedAt does
+// not move.
+func (s *Store) SetDriver(ctx context.Context, id string, driver Driver) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET driver = ? WHERE id = ?`, string(driver), id)
+	return err
+}
+
+// SetHandled saves the marker of the last thing the watcher passed on from
+// the session with the given id. UpdatedAt does not move.
+func (s *Store) SetHandled(ctx context.Context, id, marker string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET handled = ? WHERE id = ?`, marker, id)
+	return err
+}
+
+// SetLastInput saves the time of the last message the user typed into the
+// session with the given id. UpdatedAt does not move.
+func (s *Store) SetLastInput(ctx context.Context, id string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET last_input = ? WHERE id = ?`, formatTime(at), id)
+	return err
+}
+
+// formatTime returns t as it is saved. The zero time is saved as "".
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(timeLayout)
+}
+
 // query runs a SELECT over all columns. tail is the SQL after the table name.
 func (s *Store) query(ctx context.Context, tail string, args ...any) ([]Session, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+columns+` FROM sessions `+tail, args...)
@@ -289,13 +329,19 @@ func (s *Store) query(ctx context.Context, tail string, args ...any) ([]Session,
 	for rows.Next() {
 		var sess Session
 		var parent sql.NullString
-		var created, updated string
+		var created, updated, lastInput string
 		err := rows.Scan(&sess.ID, &sess.Host, &sess.Folder, &sess.Provider, &sess.RexSession, &sess.RexBlock,
-			&sess.CLISessionID, &sess.State, &sess.BlockedKind, &sess.Kind, &parent, &sess.Driver, &created, &updated, &sess.Token, &sess.Model)
+			&sess.CLISessionID, &sess.State, &sess.BlockedKind, &sess.Kind, &parent, &sess.Driver, &created, &updated, &sess.Token, &sess.Model,
+			&sess.Handled, &lastInput)
 		if err != nil {
 			return nil, err
 		}
 		sess.ParentID = parent.String
+		if lastInput != "" {
+			if sess.LastInput, err = time.Parse(timeLayout, lastInput); err != nil {
+				return nil, err
+			}
+		}
 		if sess.CreatedAt, err = time.Parse(timeLayout, created); err != nil {
 			return nil, err
 		}

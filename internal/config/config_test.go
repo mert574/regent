@@ -3,8 +3,10 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeConfig(t *testing.T, body string) string {
@@ -92,6 +94,19 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.Handbook != "" {
 		t.Errorf("Handbook = %q, want none", cfg.Handbook)
+	}
+	if cfg.Away.Quiet != 5*time.Minute || cfg.Away.Devices != nil {
+		t.Errorf("Away = %+v, want 5m and no devices", cfg.Away)
+	}
+}
+
+func TestLoadAway(t *testing.T) {
+	cfg, err := Load(writeConfig(t, "[away]\ndevices = [\"laptop\", \"desk\"]\nquiet = \"90s\""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Away.Quiet != 90*time.Second || !slices.Equal(cfg.Away.Devices, []string{"laptop", "desk"}) {
+		t.Errorf("Away = %+v", cfg.Away)
 	}
 }
 

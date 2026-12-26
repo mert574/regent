@@ -237,6 +237,8 @@ cp examples/prompts/review.md ~/.config/regent/prompts/
 regent send --prompt review 3fa91c
 ```
 
+A session you typed in is yours. Another session can not send it anything until you hand it back with `regent drive`. A send from a shell or from the bridge still goes in.
+
 ### stop
 
 Kills the Rex session and sets the record to `stopped`. It takes one or more ids.
@@ -258,6 +260,43 @@ regent orchestrator
 ```
 
 The chat gets its own role text. It tells the chat to do no task work, to start one lead per task on the right host and to answer the questions of its leads, or to ask you in its own words.
+
+### watch
+
+Watches the sessions until it gets a signal. It looks every 10 seconds, and `--every` changes that. Only main can run it. Run it on the hub next to the bridge, for example as a systemd service.
+
+```bash
+regent watch --every 10s
+```
+
+Each look does four things.
+
+1. It asks Rex for the state of every live session, like `ls`.
+2. When a session is newly `done`, it reads the last answer and sends it to the parent of the session under the tag of that session, so the parent sees `[worker b07e2d]` in front of it. A session in `error` or `gone` sends one short line instead. `idle` never counts as finished.
+3. When you typed into a session, the session becomes yours. `ls` shows `user` under DRIVER, and the watcher sends it nothing and passes nothing on from it.
+4. It starts the waiting jobs, like `job tick`.
+
+The parent is the session that started it. Without a live one it is the live session of kind main. With no main the answer goes to you through the channel, and a reply goes into the session. A parent that is busy gets the text at a later look. A text for main ends with a line that says if you are away. regent saves a marker of every answer it passed on, so nothing goes out twice, also after a restart.
+
+You typed into a session when a message there has no sender tag. regent reads the transcript of the CLI for that, and only when the state changed. The `/goal` that `start` types is not yours, and neither are tool results, notes of the CLI and command output. In the chat of kind main a message from you counts too, but the chat stays with the hub.
+
+You count as away when every one of your computers is offline in Tailscale, or when your last message in any session is older than `quiet`. A failed `tailscale` call counts as online.
+
+```toml
+[away]
+devices = ["laptop", "desk"]   # Tailscale host names of your computers, not the phone
+quiet   = "5m"                 # optional, this is the default
+```
+
+The watcher prints one line to stderr for each thing it did, like an answer it sent, a driver that changed, a job that started or an error. It prints a line when you go away or come back.
+
+### drive
+
+Gives a session you took over back to regent. The watcher drives it again from its next answer.
+
+```bash
+regent drive b07e2d
+```
 
 ### job
 

@@ -41,6 +41,7 @@ type fakeControl struct {
 	down      map[string]bool           // by server
 	answer    session.Answer
 	answerErr error
+	answers   map[string]session.Answer // by CLI session id, wins over answer
 
 	createReqs []session.StartRequest
 	readReqs   []session.ReadRequest
@@ -101,6 +102,9 @@ func (f *fakeControl) Status(_ context.Context, server, block string) (session.S
 
 func (f *fakeControl) LastAnswer(_ context.Context, req session.ReadRequest) (session.Answer, error) {
 	f.readReqs = append(f.readReqs, req)
+	if answer, ok := f.answers[req.CLISessionID]; ok {
+		return answer, nil
+	}
 	return f.answer, f.answerErr
 }
 

@@ -1,0 +1,15 @@
+{"timestamp":"2026-12-26T09:42:49.884Z","type":"session_meta","payload":{"id":"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee","cwd":"/home/me","timestamp":"2026-12-26T09:42:49.884Z"}}
+{"timestamp":"2026-12-26T09:42:50.300Z","type":"event_msg","payload":{"type":"task_started"}}
+{"timestamp":"2026-12-26T09:42:50.310Z","type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are Codex, an agent."}]}}
+{"timestamp":"2026-12-26T09:42:50.382Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/home/me</cwd>\n  <shell>bash</shell>\n</environment_context>"}]}}
+{"timestamp":"2026-12-26T09:42:50.390Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /home/me\n\n<INSTRUCTIONS>\nRun the tests.\n</INSTRUCTIONS>"}]}}
+{"timestamp":"2026-12-26T09:42:50.834Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[main] You are a session started by regent."}]}}
+{"timestamp":"2026-12-26T09:42:55.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Ready and waiting for your first task.","annotations":[],"logprobs":[]}]}}
+{"timestamp":"2026-12-26T09:42:55.100Z","type":"event_msg","payload":{"type":"task_complete"}}
+{"timestamp":"2026-12-26T09:43:59.683Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"say only the word apple"}]}}
+{"timestamp":"2026-12-26T09:44:01.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"apple","annotations":[],"logprobs":[]}]}}
+{"timestamp":"2026-12-26T09:44:26.782Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[main] say only the word pear"}]}}
+{"timestamp":"2026-12-26T09:44:28.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"pear","annotations":[],"logprobs":[]}]}}
+{"timestamp":"2026-12-26T09:44:53.874Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"/goal you said the word plum"}]}}
+{"timestamp":"2026-12-26T09:44:56.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"plum","annotations":[],"logprobs":[]}]}}
+{"timestamp":"2026-12-26T09:44:56.100Z","type":"event_msg","payload":{"type":"task_complete"}}
