@@ -43,17 +43,20 @@ func TestWatchKeepsTheLabelsOfADoneSession(t *testing.T) {
 	}
 }
 
-// The user may rename the session by hand while typing in the lead, so a tab
-// in it leaves the session alone.
+// The user may rename the session by hand while typing in the lead or in
+// main, so a tab in it leaves the session alone.
 func TestWatchLeavesTheLabelsWhenTheUserDrivesTheOwner(t *testing.T) {
 	e := newEnv(t)
 	lead := watched("aaaaaa", registry.KindLead, "")
 	lead.Name, lead.Driver = "fix-login", registry.DriverUser
 	tab := watched("bbbbbb", registry.KindWorker, "aaaaaa")
 	tab.Name, tab.RexSession, tab.RexWindow = "tests", lead.RexSession, "window:b"
-	e.seed(lead, tab)
+	main := watched("cccccc", registry.KindMain, "")
+	main.Name = "orchestrator"
+	e.seed(lead, tab, main)
 	e.state("aaaaaa", session.StateWorking)
 	e.state("bbbbbb", session.StateDone)
+	e.state("cccccc", session.StateDone)
 	w, _ := e.watcher()
 
 	w.tick(ctx)

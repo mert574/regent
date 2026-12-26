@@ -13,8 +13,9 @@ import (
 //
 // A session in a tab renames the Rex session of the session that owns the
 // tab, so that one gets its own label back. Nothing changes while the user
-// drives s or that owner, because the user may have renamed it by hand. A
-// record with no name is from before names and is left alone.
+// drives s or that owner, or when the owner is main, because the user may
+// have renamed it by hand. A record with no name is from before names and is
+// left alone.
 func (w *watcher) keepLabels(ctx context.Context, s registry.Session) {
 	owner := s
 	if s.RexWindow != "" {
@@ -34,7 +35,7 @@ func (w *watcher) keepLabels(ctx context.Context, s registry.Session) {
 			return
 		}
 	}
-	if s.Name == "" || owner.Name == "" || s.Driver == registry.DriverUser || owner.Driver == registry.DriverUser {
+	if s.Name == "" || owner.Name == "" || owner.Kind == registry.KindMain || s.Driver == registry.DriverUser || owner.Driver == registry.DriverUser {
 		return
 	}
 	var parent *registry.Session

@@ -637,8 +637,9 @@ func (a *app) start(ctx context.Context, o startOptions) (string, error) {
 }
 
 // sessionLabel returns the label of the Rex session that a session of kind
-// with name gets on host. A worker on another host than its parent takes the
-// name of the parent, when the parent has one. parent can be nil.
+// with name gets when it owns that Rex session on host. A worker on another
+// host than its parent takes the name of the parent, when the parent has
+// one. parent can be nil. A worker in a tab gets no Rex session of its own.
 func sessionLabel(kind registry.Kind, name, host string, parent *registry.Session) string {
 	if kind == registry.KindWorker && parent != nil && parent.Host != host && parent.Name != "" {
 		return parent.Name
