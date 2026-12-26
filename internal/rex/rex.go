@@ -33,6 +33,15 @@ var ErrNotFound = errors.New("rex: not found")
 // prints `Error: not found: PATH matches nothing` and exits with 1.
 var notFoundRE = regexp.MustCompile(`(block|session) target ".*" not found|not found: .* matches nothing`)
 
+// ErrNoSession is returned by Copy when the server has no session. A copy
+// runs in a block that a session on the server has to hold. Check for it
+// with errors.Is.
+var ErrNoSession = errors.New("rex: the server has no session")
+
+// rex 1.0.1 prints `Error: the server has no session to hold the copy's
+// block; create one with rex new` and exits with 3.
+var noSessionRE = regexp.MustCompile(`has no session to hold`)
+
 // Client runs rex commands. Create one with New.
 type Client struct {
 	// Exec runs the rex binary with args and returns what it wrote to stdout
@@ -75,11 +84,14 @@ type Record struct {
 
 // NewSession makes a session named label and runs command in it, with dir as
 // the working directory and env added to its environment. The arguments of
-// command reach the program unchanged.
+// command reach the program unchanged. An empty dir is the home folder.
 //
 // Rex saves env with the session. Its help says not to pass secrets this way.
 func (c *Client) NewSession(ctx context.Context, server, label, dir string, env map[string]string, command []string) (Session, error) {
-	args := []string{"new", label, "-c", dir, "--json"}
+	args := []string{"new", label, "--json"}
+	if dir != "" {
+		args = []string{"new", label, "-c", dir, "--json"}
+	}
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		args = append(args, "--env", name+"="+env[name])
 	}
@@ -141,7 +153,8 @@ func (c *Client) ProgramStatus(ctx context.Context, server, block string) ([]Rec
 
 // Copy copies the files on the server that match pattern into the local folder
 // dir. The pattern is a path relative to the home folder on the server and can
-// use *, ? and [...]. A pattern that matches no file is ErrNotFound.
+// use *, ? and [...]. A pattern that matches no file is ErrNotFound. A server
+// with no session is ErrNoSession.
 func (c *Client) Copy(ctx context.Context, server, pattern, dir string) error {
 	_, err := c.run(ctx, server, "cp", ":"+pattern, dir+"/")
 	return err
@@ -170,8 +183,11 @@ func (c *Client) run(ctx context.Context, server string, args ...string) ([]byte
 		return stdout, nil
 	}
 	msg := strings.TrimSpace(string(stderr))
-	if notFoundRE.MatchString(msg) {
+	switch {
+	case notFoundRE.MatchString(msg):
 		return nil, fmt.Errorf("%w: %s", ErrNotFound, msg)
+	case noSessionRE.MatchString(msg):
+		return nil, fmt.Errorf("%w: %s", ErrNoSession, msg)
 	}
 	if msg == "" {
 		return nil, fmt.Errorf("rex: %w", err)

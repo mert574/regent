@@ -73,6 +73,7 @@ type fakeRex struct {
 	screens     []string
 	remote      map[string]string // files on the server for cp, path under the home folder -> content
 	stderr      map[string]string // subcommand -> stderr, the call then fails
+	noSession   bool              // the server has no session until rex new runs
 	calls       [][]string
 	sleeps      []time.Duration
 	statusSeen  int
@@ -90,6 +91,7 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 	}
 	switch sub {
 	case "new":
+		f.noSession = false
 		return []byte(newOut), nil, nil
 	case "block":
 		i := min(f.statusSeen, len(f.statuses)-1)
@@ -100,6 +102,9 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 		f.screensSeen++
 		return []byte(f.screens[i]), nil, nil
 	case "cp":
+		if f.noSession {
+			return nil, []byte("Error: the server has no session to hold the copy's block; create one with rex new"), errors.New("exit status 3")
+		}
 		pattern, dir := strings.TrimPrefix(args[len(args)-2], ":"), args[len(args)-1]
 		copied := false
 		for name, content := range f.remote {

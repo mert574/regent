@@ -73,7 +73,6 @@ Step 1 is done. Step 2 closes the gap that sessions on the Macs could not call `
 - Which CLI reports to Rex for Gemini and for a local model. Codex pointed at a local endpoint is the first thing to try.
 - If the orchestrator can call `regent` from inside Codex on the hub. Its sandbox blocks the network by default. This gets tested first in step 3.
 - What happens when the hub types into a session while you are halfway through a line there.
-- `regent read` fails when no Rex session is open on the host, because `rex cp` needs one. Opening a short block for the copy would fix it. For step 3.
 - Codex gives its Rex session a new label although the role text asks it to keep the label. Rex's guide for agents wins there.
 - Workers on the same machine as their lead could open as windows inside the lead's Rex session, so your session list stays short. Not tried.
 
@@ -82,6 +81,7 @@ Answered since the first version:
 - Offline comes from `tailscale status`, which gives online or last seen for each machine.
 - You typed means a message without a sender tag.
 - Busy is the number of sessions in `working` on that host in the registry.
+- `regent read` on a host with no open Rex session opens a short one for `rex cp` and kills it after.
 - Codex has no flag for a session id. `regent read` finds the transcript by start time and folder the first time and saves its id.
 
 ## Risks

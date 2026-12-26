@@ -206,7 +206,7 @@ Prints the last answer of a session. It comes from the transcript file the CLI i
 regent read b07e2d
 ```
 
-A Codex session has no id that regent knows at the start. The first read finds its transcript by the folder and the start time, then saves the id. For that the hub and the host need the same time zone. Two Codex sessions in the same folder can be mixed up on that first read. The first read also copies that day's Codex transcripts from the host to a temp folder on the hub and deletes them after. A read copies the transcript with `rex cp`, which needs an open Rex session on the host. So a read of a stopped session fails when it was the last one there.
+A Codex session has no id that regent knows at the start. The first read finds its transcript by the folder and the start time, then saves the id. For that the hub and the host need the same time zone. Two Codex sessions in the same folder can be mixed up on that first read. The first read also copies that day's Codex transcripts from the host to a temp folder on the hub and deletes them after. A read copies the transcript with `rex cp`, which needs an open Rex session on the host. When the host has none, regent opens a short session named `regent-copy-*` for the copy and kills it right after.
 
 ### send
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +30,10 @@ const startSlack = 5 * time.Second
 // started right after req.StartedAt in req.Folder. Codex names its
 // transcripts by local time, so this needs both machines in the same time
 // zone.
+//
+// The copy of the file needs a Rex session on that machine. When it has
+// none, LastAnswer opens a short one named regent-copy-* and kills it after
+// the copy.
 //
 // For Claude an answer is text that Claude wrote itself. The text of its
 // subagents is left out. For Codex an answer is the message that closes a
@@ -56,9 +61,33 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 		searches = [][]string{minutes, {started.Format(".codex/sessions/2006/01/02/rollout-*.jsonl")}}
 	}
 
+	// rex cp needs a session on the server to hold its block. When the
+	// server has none, holder is a short one that lives only for the copies.
+	holder := ""
+	defer func() {
+		if holder != "" {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), killTimeout)
+			defer cancel()
+			c.Stop(ctx, req.Server, holder)
+		}
+	}()
+	copyFiles := func(pattern string) error {
+		err := c.rex.Copy(ctx, req.Server, pattern, dir)
+		if !errors.Is(err, rex.ErrNoSession) || holder != "" {
+			return err
+		}
+		// sleep ends the session on its own if the kill fails.
+		created, err := c.rex.NewSession(ctx, req.Server, "regent-copy-"+newUUID()[:8], "", nil, []string{"sleep", "600"})
+		if err != nil {
+			return fmt.Errorf("opening a Rex session for the copy: %w", err)
+		}
+		holder = created.ID
+		return c.rex.Copy(ctx, req.Server, pattern, dir)
+	}
+
 	for _, patterns := range searches {
 		for _, pattern := range patterns {
-			if err := c.rex.Copy(ctx, req.Server, pattern, dir); err != nil && !errors.Is(err, rex.ErrNotFound) {
+			if err := copyFiles(pattern); err != nil && !errors.Is(err, rex.ErrNotFound) {
 				return Answer{}, err
 			}
 		}

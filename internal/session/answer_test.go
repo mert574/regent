@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,31 @@ func TestLastAnswerNoAnswerYet(t *testing.T) {
 			t.Fatalf("%s: got %+v", tc.name, got)
 		}
 	}
+}
+
+// rex cp needs a session on the server. LastAnswer opens a short one for the
+// copies and kills it after.
+func TestLastAnswerOpensASessionForTheCopy(t *testing.T) {
+	name, meta := rollout(codexID, "/private/tmp/app", codexStart)
+	answer := `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"all done"}]}}` + "\n"
+	f := &fakeRex{noSession: true, remote: map[string]string{name: meta + answer}}
+	got, err := f.control().LastAnswer(context.Background(), ReadRequest{Server: "hub", Provider: Codex, Folder: "/tmp/app", StartedAt: codexStart})
+	if err != nil || got.Text != "all done" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	var subs []string
+	for _, call := range f.calls {
+		subs = append(subs, subcommand(call))
+	}
+	// The search copies three minutes, and only the first copy fails.
+	if want := []string{"cp", "new", "cp", "cp", "cp", "kill"}; !reflect.DeepEqual(subs, want) {
+		t.Fatalf("calls = %q", f.calls)
+	}
+	newCall := f.calls[1]
+	if !strings.HasPrefix(newCall[3], "regent-copy-") || !reflect.DeepEqual(newCall[4:], []string{"--json", "--", "sleep", "600"}) {
+		t.Errorf("rex new = %q", newCall)
+	}
+	wantCall(t, f.calls[5], "-S", "hub", "kill", "session:s1")
 }
 
 func TestLastAnswerCopyFailureIsAnError(t *testing.T) {
