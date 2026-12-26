@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/mert574/regent/internal/registry"
@@ -25,16 +26,13 @@ func (w *watcher) keepLabels(ctx context.Context, s registry.Session) {
 			w.logf("%v", err)
 			return
 		}
-		found := false
-		for _, o := range live {
-			if o.RexWindow == "" && o.Host == s.Host && o.RexSession == s.RexSession {
-				owner, found = o, true
-				break
-			}
-		}
-		if !found {
+		i := slices.IndexFunc(live, func(o registry.Session) bool {
+			return o.RexWindow == "" && o.Host == s.Host && o.RexSession == s.RexSession
+		})
+		if i < 0 {
 			return
 		}
+		owner = live[i]
 	}
 	if s.Name == "" || owner.Name == "" || owner.Kind == registry.KindMain || s.Driver == registry.DriverUser || owner.Driver == registry.DriverUser {
 		return
