@@ -232,7 +232,8 @@ func TestReplyGoesIntoTheSession(t *testing.T) {
 
 func TestBridgeCommands(t *testing.T) {
 	e := newEnv(t)
-	// Only bbbbbb has a name, like a record from before names existed.
+	// Only bbbbbb has a name. The others are like records from before names
+	// existed.
 	named := row("bbbbbb", "personal", "idle")
 	named.Name = "fix_login"
 	e.seed(
