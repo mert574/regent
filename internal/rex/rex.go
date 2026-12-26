@@ -229,6 +229,24 @@ func (c *Client) Capture(ctx context.Context, server, block string) (string, err
 	return string(out), err
 }
 
+// Screen returns the visible screen of block as escape sequences that redraw
+// it with its colors and styles. It has one line per row of the screen and no
+// scrollback. The last line ends with a sequence that moves the cursor to
+// where the program left it.
+func (c *Client) Screen(ctx context.Context, server, block string) (string, error) {
+	out, err := c.run(ctx, server, "block", "call", "-b", block, "format", `{"format":"vt","extra_cursor":true}`)
+	if err != nil {
+		return "", err
+	}
+	var screen struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(out, &screen); err != nil {
+		return "", fmt.Errorf("rex format: reading output: %w", err)
+	}
+	return screen.Content, nil
+}
+
 // ProgramStatus returns the status records of block. The list is empty until
 // the program in the block reports for the first time.
 func (c *Client) ProgramStatus(ctx context.Context, server, block string) ([]Record, error) {

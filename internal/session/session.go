@@ -187,6 +187,22 @@ type Prompt struct {
 // ErrNoAnswer is returned by LastAnswer when the session has no answer yet.
 var ErrNoAnswer = errors.New("session has not answered yet")
 
+// ErrInputBusy is returned by Send when the input line of the CLI holds text
+// or is not on the screen. Send then typed nothing.
+var ErrInputBusy = errors.New("the input line of the session has text or is not on the screen, so nothing was sent")
+
+// ErrTypedNotSent is returned by Send when the text went into the input line
+// but Send did not press Enter, or does not know if the Enter arrived. The
+// user changed the line before Enter, or a call to Rex failed after the text
+// went in. The text may still be in the line. Do not send it again.
+var ErrTypedNotSent = errors.New("the message was typed into the input line of the session but not sent")
+
+// The markers around a bracketed paste.
+const (
+	pasteStart = "\x1b[200~"
+	pasteEnd   = "\x1b[201~"
+)
+
 const (
 	pollInterval    = 500 * time.Millisecond
 	startTimeout    = 30 * time.Second
@@ -429,8 +445,20 @@ func (c *Control) choose(ctx context.Context, server, block string, p startupPro
 // The provider must be the one the session was started with, because Codex
 // needs a short wait before Enter.
 //
-// Send does not look at the state of the session. A message sent to a blocked
-// session goes to the prompt the CLI waits at.
+// Send reads the screen first and types nothing unless the input line of the
+// CLI is empty. Otherwise it returns ErrInputBusy at once. The caller can try
+// again later.
+// A screen that shows no input line, like a dialog, is ErrInputBusy too.
+//
+// Codex needs a pause between the text and the Enter. After that pause Send
+// reads the screen again and presses Enter only when the input line shows
+// the message and nothing else. When the user typed in the meantime, Send
+// leaves the line as it is and returns ErrTypedNotSent. So does any failure
+// after the text went in. A key the user types between that last read and the
+// Enter still goes in with the message. For Claude there is no second read,
+// so that gap runs from the first read to the Enter, two calls to Rex.
+//
+// Send does not look at the state of the session.
 func (c *Control) Send(ctx context.Context, server, block string, provider Provider, tag, text string) error {
 	switch {
 	case text == "":
@@ -438,9 +466,16 @@ func (c *Control) Send(ctx context.Context, server, block string, provider Provi
 	case strings.Contains(text, "\x1b"):
 		return errors.New("text holds an escape character")
 	}
+	screen, err := c.rex.Screen(ctx, server, block)
+	if err != nil {
+		return err
+	}
+	if !inputEmpty(screen, provider) {
+		return ErrInputBusy
+	}
 	// Without bracketed paste a line break submits the text early.
 	if strings.ContainsAny(text, "\r\n") {
-		text = "\x1b[200~" + text + "\x1b[201~"
+		text = pasteStart + text + pasteEnd
 	}
 	if tag != "" {
 		text = tag + " " + text
@@ -448,10 +483,25 @@ func (c *Control) Send(ctx context.Context, server, block string, provider Provi
 	if err := c.rex.Send(ctx, server, block, text); err != nil {
 		return err
 	}
+	if err := c.submit(ctx, server, block, provider, text); err != nil {
+		return errors.Join(ErrTypedNotSent, err)
+	}
+	return nil
+}
+
+// submit presses Enter on the text that Send typed.
+func (c *Control) submit(ctx context.Context, server, block string, provider Provider, text string) error {
 	// Codex ignores an Enter that comes right after the text.
 	if provider == Codex {
 		if err := c.sleep(ctx, codexEnterDelay); err != nil {
 			return err
+		}
+		screen, err := c.rex.Screen(ctx, server, block)
+		if err != nil {
+			return err
+		}
+		if !inputHolds(screen, provider, text) {
+			return errors.New("the user changed the line before Enter")
 		}
 	}
 	return c.rex.SendKey(ctx, server, block, "enter")

@@ -312,9 +312,14 @@ func (w *watcher) deliver(ctx context.Context, live []registry.Session, away boo
 				text += "\n\nThe user is at the computer. A question for the user goes in a QUESTION: line."
 			}
 			sender := *w.a
-			sender.from, sender.out = senderFor(f.from), io.Discard
+			// A line the user types in the parent holds the text until a later tick.
+			sender.from, sender.out, sender.inputWait = senderFor(f.from), io.Discard, 0
 			busy[parent.ID] = true
 			err = sender.send(ctx, parent.ID, text)
+			// The text may be in the line of the parent now. The user sends or clears it.
+			if errors.Is(err, session.ErrTypedNotSent) {
+				to, err = parent.ID+", typed but not sent", nil
+			}
 		case time.Now().Before(f.retryAt):
 			continue
 		default:

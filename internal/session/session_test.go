@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path"
@@ -70,9 +71,14 @@ func blocked(id, kind string) string {
 
 // fakeRex plays the rex binary. statuses are the program_status outputs and
 // screens are the capture outputs, in order. The last one of each repeats.
+// inputs are the format outputs in the same way, claudeEmpty when there are
+// none.
 type fakeRex struct {
 	statuses    []string
 	screens     []string
+	inputs      []string
+	inputsSeen  int
+	failFormat  int               // the format call, counted from 1, that fails
 	remote      map[string]string // files on the server for cp, path under the home folder -> content
 	stderr      map[string]string // subcommand -> stderr, the call then fails
 	noSession   bool              // the server has no session until rex new runs
@@ -105,6 +111,18 @@ func (f *fakeRex) exec(ctx context.Context, args []string) ([]byte, []byte, erro
 	case "session inspect":
 		return []byte(f.inspect), nil, nil
 	case "block":
+		if slices.Contains(args, "format") {
+			f.inputsSeen++
+			if f.inputsSeen == f.failFormat {
+				return nil, []byte("Error: connection reset"), errors.New("exit status 1")
+			}
+			screen := claudeEmpty
+			if len(f.inputs) > 0 {
+				screen = f.inputs[min(f.inputsSeen, len(f.inputs))-1]
+			}
+			out, err := json.Marshal(map[string]string{"content": screen})
+			return out, nil, err
+		}
 		i := min(f.statusSeen, len(f.statuses)-1)
 		f.statusSeen++
 		return []byte(f.statuses[i]), nil, nil
@@ -527,11 +545,12 @@ func TestSendTypesTheTagAndTheTextInOneWrite(t *testing.T) {
 		if err := f.control().Send(context.Background(), "hub", "block:b1", Claude, "[lead abc123]", text); err != nil {
 			t.Fatal(err)
 		}
-		if len(f.calls) != 2 {
+		if len(f.calls) != 3 {
 			t.Fatalf("%q: calls = %q", text, f.calls)
 		}
-		wantCall(t, f.calls[0], "-S", "hub", "send", "-b", "block:b1", "--", want)
-		wantCall(t, f.calls[1], "-S", "hub", "send-key", "-b", "block:b1", "enter")
+		wantCall(t, f.calls[0], "-S", "hub", "block", "call", "-b", "block:b1", "format", `{"format":"vt","extra_cursor":true}`)
+		wantCall(t, f.calls[1], "-S", "hub", "send", "-b", "block:b1", "--", want)
+		wantCall(t, f.calls[2], "-S", "hub", "send-key", "-b", "block:b1", "enter")
 		if len(f.sleeps) != 0 {
 			t.Fatalf("slept %v", f.sleeps)
 		}
@@ -544,23 +563,51 @@ func TestSendWithoutATagTypesTheTextAlone(t *testing.T) {
 		if err := f.control().Send(context.Background(), "", "block:b1", Claude, "", text); err != nil {
 			t.Fatal(err)
 		}
-		if len(f.calls) != 2 {
+		if len(f.calls) != 3 {
 			t.Fatalf("calls = %q", f.calls)
 		}
-		wantCall(t, f.calls[0], "send", "-b", "block:b1", "--", text)
-		wantCall(t, f.calls[1], "send-key", "-b", "block:b1", "enter")
+		wantCall(t, f.calls[1], "send", "-b", "block:b1", "--", text)
+		wantCall(t, f.calls[2], "send-key", "-b", "block:b1", "enter")
 	}
 }
 
 func TestSendCodexWaitsBeforeEnter(t *testing.T) {
-	f := &fakeRex{}
+	f := &fakeRex{inputs: []string{codexEmpty, codexWith("[main] hello")}}
 	if err := f.control().Send(context.Background(), "", "block:b1", Codex, "[main]", "hello"); err != nil {
 		t.Fatal(err)
 	}
-	wantCall(t, f.calls[0], "send", "-b", "block:b1", "--", "[main] hello")
-	wantCall(t, f.calls[1], "send-key", "-b", "block:b1", "enter")
+	wantCall(t, f.calls[1], "send", "-b", "block:b1", "--", "[main] hello")
+	wantCall(t, f.calls[2], "block", "call", "-b", "block:b1", "format", `{"format":"vt","extra_cursor":true}`)
+	wantCall(t, f.calls[3], "send-key", "-b", "block:b1", "enter")
 	if !reflect.DeepEqual(f.sleeps, []time.Duration{2 * time.Second}) {
 		t.Fatalf("sleeps = %v", f.sleeps)
+	}
+}
+
+func TestSendCodexLeavesALineTheUserEditedInThePause(t *testing.T) {
+	f := &fakeRex{inputs: []string{codexEmpty, codexWith("[main] hellox")}}
+	err := f.control().Send(context.Background(), "", "block:b1", Codex, "[main]", "hello")
+	if !errors.Is(err, ErrTypedNotSent) || f.count("send-key") != 0 {
+		t.Fatalf("err = %v, calls = %q, want ErrTypedNotSent and no key", err, f.calls)
+	}
+}
+
+func TestSendCodexReportsAFailedReadAfterTyping(t *testing.T) {
+	f := &fakeRex{inputs: []string{codexEmpty}, failFormat: 2}
+	err := f.control().Send(context.Background(), "", "block:b1", Codex, "[main]", "hello")
+	if !errors.Is(err, ErrTypedNotSent) || f.count("send-key") != 0 {
+		t.Fatalf("err = %v, calls = %q, want ErrTypedNotSent and no key", err, f.calls)
+	}
+}
+
+func TestSendTypesNothingWhileTheInputLineHasText(t *testing.T) {
+	cases := map[string]Provider{claudeTyped: Claude, codexTyped: Codex, "no input line\x1b[1;1H\n": Claude}
+	for input, provider := range cases {
+		f := &fakeRex{inputs: []string{input}}
+		err := f.control().Send(context.Background(), "", "block:b1", provider, "[main]", "hello")
+		if !errors.Is(err, ErrInputBusy) || len(f.calls) != 1 {
+			t.Fatalf("%q: err = %v, calls = %q", input, err, f.calls)
+		}
 	}
 }
 
