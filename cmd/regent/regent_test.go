@@ -1125,6 +1125,64 @@ func TestStopTabs(t *testing.T) {
 	}
 }
 
+func TestStopChildren(t *testing.T) {
+	e := newEnv(t)
+	child := func(id, host, parent, rexSession, rexWindow string) registry.Session {
+		s := row(id, host, "working")
+		s.ParentID, s.RexSession, s.RexWindow = parent, rexSession, rexWindow
+		return s
+	}
+	e.seed(
+		row("aaaaaa", "work", "working"),
+		child("bbbbbb", "work", "aaaaaa", "session:aaaaaa", "window:bbbbbb"),
+		child("cccccc", "work", "bbbbbb", "session:aaaaaa", "window:cccccc"),
+		child("dddddd", "personal", "cccccc", "session:dddddd", ""),
+		child("eeeeee", "personal", "dddddd", "session:dddddd", "window:eeeeee"),
+		child("ffffff", "work", "aaaaaa", "session:aaaaaa", "window:ffffff"),
+	)
+
+	// A worker in a tab takes its own children with it, tabs and sessions at
+	// any depth. Its lead and the other worker stay.
+	if out := e.mustRun("stop", "bbbbbb"); out != "bbbbbb stopped\ncccccc stopped\ndddddd stopped\neeeeee stopped\n" {
+		t.Errorf("output = %q", out)
+	}
+	want := []string{
+		workServer + " session:aaaaaa window:bbbbbb",
+		workServer + " session:aaaaaa window:cccccc",
+		personalServer + " session:dddddd",
+	}
+	if !slices.Equal(e.fake.stopped, want) {
+		t.Errorf("stopped = %v, want %v", e.fake.stopped, want)
+	}
+	for id, want := range map[string]string{"aaaaaa": "working", "eeeeee": "stopped", "ffffff": "working"} {
+		if got := e.get(id).State; got != want {
+			t.Errorf("%s state = %q, want %q", id, got, want)
+		}
+	}
+}
+
+func TestStopGoesOnWhenAChildFails(t *testing.T) {
+	e := newEnv(t)
+	child := row("bbbbbb", "personal", "working")
+	child.ParentID = "aaaaaa"
+	tab := row("cccccc", "work", "working")
+	tab.ParentID, tab.RexSession, tab.RexWindow = "aaaaaa", "session:aaaaaa", "window:cccccc"
+	e.seed(row("aaaaaa", "work", "working"), child, tab)
+	e.fake.down = map[string]bool{personalServer: true}
+
+	stdout, stderr, code := e.regent("stop", "aaaaaa")
+
+	if code != 1 || !strings.Contains(stderr, "stop bbbbbb") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+	if stdout != "aaaaaa stopped\ncccccc stopped\n" {
+		t.Errorf("output = %q", stdout)
+	}
+	if got := e.get("bbbbbb").State; got != "working" {
+		t.Errorf("bbbbbb state = %q, want working", got)
+	}
+}
+
 func TestStopKeepsTheStateWhenTheHostDoesNotAnswer(t *testing.T) {
 	e := newEnv(t)
 	e.seed(row("aaaaaa", "work", "working"))

@@ -448,13 +448,13 @@ func TestJobRunStopsItsLastSession(t *testing.T) {
 	}
 }
 
-// A job that waits idle for a worker in its tab keeps its session.
-func TestJobRunKeepsALastSessionWithWorkerTabs(t *testing.T) {
+// A job that waits idle for a live worker keeps its session.
+func TestJobRunKeepsALastSessionWithWorkers(t *testing.T) {
 	e := newEnv(t)
 	e.writePrompt("review", "Review the open changes.")
 	e.addHosts()
-	worker := busy("bbbbbb", "tiny")
-	worker.RexSession, worker.RexWindow = "session:aaaaaa", "window:bbbbbb"
+	worker := busy("bbbbbb", "personal")
+	worker.ParentID = "aaaaaa"
 	e.seed(busy("aaaaaa", "tiny"), worker)
 	e.addJob("nightly", "tiny", "codex", false)
 	if err := e.store().SetJobResult(ctx, "nightly", "aaaaaa", "aaaaaa"); err != nil {

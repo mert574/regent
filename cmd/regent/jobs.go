@@ -210,9 +210,9 @@ func (a *app) startWaitingJobs(ctx context.Context) (map[string]string, error) {
 		if i < 0 || live[i].State != session.StateDone && live[i].State != session.StateIdle {
 			continue
 		}
-		// A job waits idle for its workers, and the stop would end their tabs.
+		// A job waits idle for its workers, and the stop would end them.
 		if slices.ContainsFunc(live, func(s registry.Session) bool {
-			return isLive(s.State) && s.RexWindow != "" && s.Host == live[i].Host && s.RexSession == live[i].RexSession
+			return isLive(s.State) && s.ParentID == live[i].ID
 		}) {
 			continue
 		}

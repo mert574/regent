@@ -847,11 +847,13 @@ func (a *app) stop(ctx context.Context, ids []string) error {
 	return errors.Join(errs...)
 }
 
-// stopOne stops a session and saves the state "stopped". A session in a tab
-// of another session loses only its tab. A session that owns its Rex session
+// stopOne stops a session and all the live sessions it started, at any
+// depth, and saves the state "stopped" for each. A session in a tab of
+// another session loses only its tab. A session that owns its Rex session
 // has it killed, and the tabs in it go too, so every live session in one of
 // those tabs is saved as stopped as well. The states are left as they are
-// when Rex can not be reached.
+// when Rex can not be reached. A child that fails to stop does not keep the
+// others from stopping.
 //
 // done holds the ids that this call of stop already stopped. stopOne skips
 // them and adds the ids it stops.
@@ -867,12 +869,12 @@ func (a *app) stopOne(ctx context.Context, id string, done map[string]bool) erro
 	if err := a.ctl.Stop(ctx, host.Server, s.RexSession, s.RexWindow); err != nil {
 		return fmt.Errorf("stop %s: %w", s.ID, err)
 	}
+	live, err := a.store.List(ctx, false)
+	if err != nil {
+		return err
+	}
 	stopped := []string{s.ID}
 	if s.RexWindow == "" {
-		live, err := a.store.List(ctx, false)
-		if err != nil {
-			return err
-		}
 		for _, tab := range live {
 			if tab.RexWindow != "" && tab.Host == s.Host && tab.RexSession == s.RexSession {
 				stopped = append(stopped, tab.ID)
@@ -886,7 +888,13 @@ func (a *app) stopOne(ctx context.Context, id string, done map[string]bool) erro
 		done[id] = true
 		fmt.Fprintln(a.out, id, stateStopped)
 	}
-	return nil
+	var errs []error
+	for _, child := range live {
+		if slices.Contains(stopped, child.ParentID) {
+			errs = append(errs, a.stopOne(ctx, child.ID, done))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // isLive reports whether a session in this state still exists in Rex.
