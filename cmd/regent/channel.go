@@ -100,9 +100,9 @@ func (a *app) notify(ctx context.Context, ch channel.Channel, sessionID, text st
 // tell sends the Markdown text to the user with the actions under it. With a
 // session id the text starts with the name and the full id of the session,
 // like "[fix-login 3f9a2c]", and a reply to it goes into that session. A
-// session with no name gets only "[3f9a2c]". The text is only for the user.
-// Replies find their session through the link that tell saves for each part
-// that went out.
+// session with no name gets only "[3f9a2c]". This label is only for the
+// reader. A reply finds its session through the link that tell saves for
+// each part of the text that went out.
 //
 // A text of one line follows the label on the same line. A longer text starts
 // in its own paragraph, so a table or a heading in its first line still
@@ -258,9 +258,11 @@ func (a *app) command(ctx context.Context, m channel.Message) (response, error) 
 }
 
 // lsMarkdown is ls for the bridge. It prints the sessions as a Markdown table
-// that fits on a phone, with the last part of the folder path. It returns a
-// button that reads each live session and a Refresh button that runs the
-// same ls again.
+// that fits on a phone, with the last part of the folder path. A session with
+// no name shows "-" in the Name column. It returns a button that reads each
+// live session and a Refresh button that runs the same ls again. A button
+// shows the name and the state of its session, or the id when there is no
+// name.
 func (a *app) lsMarkdown(ctx context.Context, all bool) ([]channel.Action, error) {
 	refresh := channel.Action{Label: "Refresh", Text: "ls"}
 	if all {
