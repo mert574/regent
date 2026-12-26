@@ -152,6 +152,12 @@ type ReadRequest struct {
 	// search by Folder and StartedAt skips their transcripts, so two Codex
 	// sessions that start in one folder at the same time are not mixed up.
 	TakenIDs []string
+	// AwaitEnd is how long LastAnswer waits for the transcript to show the
+	// end of the last turn. Rex can report a session done a moment before the
+	// CLI writes its last lines, so a read right then can see an answer from
+	// the middle of the turn. Set it when Rex reports the session done. Zero
+	// reads the transcript once.
+	AwaitEnd time.Duration
 }
 
 // Answer is the result of LastAnswer.

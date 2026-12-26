@@ -40,6 +40,12 @@ const startSlack = 5 * time.Second
 // subagents is left out. For Codex an answer is the message that closes a
 // turn. The notes Codex writes while it works are left out.
 //
+// With req.AwaitEnd set, LastAnswer copies the transcript again until it
+// shows the end of the last turn. Claude writes a turn_duration record there
+// and Codex a task_complete or turn_aborted record. A copy that fails is
+// tried again. When the record does not come within req.AwaitEnd,
+// LastAnswer returns what the last good copy had.
+//
 // The Answer also has the messages that were typed into the CLI, with and
 // without ErrNoAnswer.
 func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, error) {
@@ -49,13 +55,17 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 	}
 	defer os.RemoveAll(dir)
 
+	byID := func(id string) string {
+		if req.Provider == Claude {
+			return ".claude/projects/*/" + id + ".jsonl"
+		}
+		return ".codex/sessions/*/*/*/rollout-*-" + id + ".jsonl"
+	}
 	// A search runs only when the one before it found no transcript.
 	var searches [][]string
 	switch started := req.StartedAt.Add(-startSlack).Local(); {
-	case req.Provider == Claude:
-		searches = [][]string{{".claude/projects/*/" + req.CLISessionID + ".jsonl"}}
-	case req.CLISessionID != "":
-		searches = [][]string{{".codex/sessions/*/*/*/rollout-*-" + req.CLISessionID + ".jsonl"}}
+	case req.Provider == Claude || req.CLISessionID != "":
+		searches = [][]string{{byID(req.CLISessionID)}}
 	default:
 		var minutes []string
 		for i := range 3 {
@@ -75,7 +85,7 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 			c.Stop(ctx, req.Server, holder, "")
 		}
 	}()
-	copyFiles := func(pattern string) error {
+	copyFiles := func(ctx context.Context, pattern string) error {
 		err := c.rex.Copy(ctx, req.Server, pattern, dir)
 		if !errors.Is(err, rex.ErrNoSession) || holder != "" {
 			return err
@@ -89,14 +99,14 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 		return c.rex.Copy(ctx, req.Server, pattern, dir)
 	}
 
+	var found *transcript
 	for _, patterns := range searches {
 		for _, pattern := range patterns {
-			if err := copyFiles(pattern); err != nil && !errors.Is(err, rex.ErrNotFound) {
+			if err := copyFiles(ctx, pattern); err != nil && !errors.Is(err, rex.ErrNotFound) {
 				return Answer{}, err
 			}
 		}
 		paths, _ := filepath.Glob(filepath.Join(dir, "*.jsonl"))
-		var found *transcript
 		for _, path := range paths {
 			t, err := readTranscript(path)
 			if err != nil {
@@ -111,26 +121,46 @@ func (c *Control) LastAnswer(ctx context.Context, req ReadRequest) (Answer, erro
 				found = &t
 			}
 		}
-		if found == nil {
+		if found != nil {
+			break
+		}
+	}
+	if found == nil {
+		return Answer{CLISessionID: req.CLISessionID}, ErrNoAnswer
+	}
+	id := cmp.Or(req.CLISessionID, found.id)
+
+	waitCtx, cancel := context.WithTimeout(ctx, req.AwaitEnd)
+	defer cancel()
+	for !found.ended && c.sleep(waitCtx, pollInterval) == nil {
+		// The read must see the new copy only, never the old one. A failed
+		// copy is tried again at the next poll.
+		os.Remove(found.path)
+		if copyFiles(waitCtx, byID(id)) != nil {
 			continue
 		}
-		answer := Answer{Text: found.answer, CLISessionID: cmp.Or(req.CLISessionID, found.id), Prompts: found.prompts}
-		if answer.Text == "" {
-			return answer, ErrNoAnswer
+		if t, err := readTranscript(found.path); err == nil {
+			found = &t
 		}
-		return answer, nil
 	}
-	return Answer{CLISessionID: req.CLISessionID}, ErrNoAnswer
+
+	answer := Answer{Text: found.answer, CLISessionID: id, Prompts: found.prompts}
+	if answer.Text == "" {
+		return answer, ErrNoAnswer
+	}
+	return answer, nil
 }
 
 // transcript is what LastAnswer needs from one transcript file. Only Codex
 // writes the id, the folder and the start time into the file.
 type transcript struct {
+	path      string
 	id        string
 	folder    string
 	startedAt time.Time
 	answer    string // empty when the CLI has not answered yet
 	prompts   []Prompt
+	ended     bool // the last turn has its end record
 }
 
 func readTranscript(path string) (transcript, error) {
@@ -140,12 +170,13 @@ func readTranscript(path string) (transcript, error) {
 	}
 	defer f.Close()
 
-	var t transcript
+	t := transcript{path: path}
 	// Lines can be far longer than a bufio.Scanner allows.
 	for r := bufio.NewReader(f); ; {
 		raw, readErr := r.ReadBytes('\n')
 		var line struct {
 			Type        string `json:"type"`
+			Subtype     string `json:"subtype"` // Claude
 			Timestamp   string `json:"timestamp"`
 			IsSidechain bool   `json:"isSidechain"` // Claude sets it on the lines of a subagent
 			Origin      struct {
@@ -172,14 +203,25 @@ func readTranscript(path string) (transcript, error) {
 			case line.Type == "session_meta":
 				t.id, t.folder = line.Payload.ID, line.Payload.Cwd
 				t.startedAt, _ = time.Parse(time.RFC3339Nano, line.Payload.Timestamp)
+			// Claude ends a turn with a turn_duration record, Codex with
+			// task_complete or with turn_aborted.
+			case line.Type == "system" && line.Subtype == "turn_duration",
+				line.Type == "event_msg" && (line.Payload.Type == "task_complete" || line.Payload.Type == "turn_aborted"):
+				t.ended = true
+			case line.Type == "event_msg" && line.Payload.Type == "task_started":
+				t.ended = false
 			case line.Type == "assistant" && !line.IsSidechain:
-				content = line.Message.Content
+				content, t.ended = line.Message.Content, false
 			case codexMessage && line.Payload.Role == "assistant" && line.Payload.Phase != "commentary":
 				content = line.Payload.Content
-			// Claude gives a typed message the origin "human". Tool results,
-			// notes, commands and their output have no origin.
-			case line.Type == "user" && !line.IsSidechain && line.Origin.Kind == "human":
-				content, prompt = line.Message.Content, true
+			// A Claude line with an origin starts a turn. A typed message has
+			// the origin "human". Tool results, notes, commands and their
+			// output have no origin.
+			case line.Type == "user" && !line.IsSidechain && line.Origin.Kind != "":
+				t.ended = false
+				if line.Origin.Kind == "human" {
+					content, prompt = line.Message.Content, true
+				}
 			case codexMessage && line.Payload.Role == "user":
 				content, prompt = line.Payload.Content, true
 			}

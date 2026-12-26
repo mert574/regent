@@ -821,7 +821,9 @@ func TestRead(t *testing.T) {
 	e := newEnv(t)
 	other := row("bbbbbb", "personal", "stopped")
 	other.CLISessionID = "019b5c0e-0000-7222-8333-444455556666"
-	e.seed(row("aaaaaa", "personal", "done"), other)
+	// The saved state is old. Rex says the session is done now.
+	e.seed(row("aaaaaa", "personal", "working"), other)
+	e.fake.statuses = map[string]session.Status{"block:aaaaaa": {State: session.StateDone}}
 	saved := e.get("aaaaaa")
 	e.fake.answer = session.Answer{Text: "all tests pass\n", CLISessionID: "019b5c0e-1111-7222-8333-444455556666"}
 
@@ -829,7 +831,7 @@ func TestRead(t *testing.T) {
 		t.Errorf("output = %q", out)
 	}
 	// The first read has to find the session, so it skips the ids of the others.
-	want := session.ReadRequest{Server: personalServer, Provider: session.Codex, Folder: "/src/app", StartedAt: saved.CreatedAt, TakenIDs: []string{other.CLISessionID}}
+	want := session.ReadRequest{Server: personalServer, Provider: session.Codex, Folder: "/src/app", StartedAt: saved.CreatedAt, TakenIDs: []string{other.CLISessionID}, AwaitEnd: turnEndTimeout}
 	if got := e.fake.readReqs[0]; !reflect.DeepEqual(got, want) {
 		t.Errorf("request = %+v, want %+v", got, want)
 	}
@@ -840,6 +842,13 @@ func TestRead(t *testing.T) {
 	e.mustRun("read", "aaaaaa")
 	if got := e.fake.readReqs[1].CLISessionID; got != e.fake.answer.CLISessionID {
 		t.Errorf("second read asked with the id %q, want the saved one", got)
+	}
+
+	// Only a done session waits for the end of its turn.
+	e.fake.statuses["block:aaaaaa"] = session.Status{State: session.StateWorking}
+	e.mustRun("read", "aaaaaa")
+	if got := e.fake.readReqs[2].AwaitEnd; got != 0 {
+		t.Errorf("read of a working session waits %v", got)
 	}
 
 	e.fake.answer, e.fake.answerErr = session.Answer{}, session.ErrNoAnswer

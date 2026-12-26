@@ -80,6 +80,10 @@ const (
 	// signal too. Those steps save the record of a new session, stop it and
 	// save how the run of a job ended.
 	saveTimeout = 10 * time.Second
+	// turnEndTimeout is how long a read of a done session waits for the
+	// transcript to show the end of the turn. A Stop hook can delay that
+	// end by several seconds.
+	turnEndTimeout = 10 * time.Second
 	// senderEnv is the variable that holds the token of a session. Codex
 	// hides variables with KEY, SECRET or TOKEN in the name from its shell.
 	senderEnv = "REGENT_SENDER"
@@ -745,7 +749,12 @@ func (a *app) read(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	answer, err := a.lastAnswer(ctx, s)
+	// The read waits only for a done session, so it asks Rex for the state.
+	sessions := []registry.Session{s}
+	if _, err := a.refreshStates(ctx, sessions); err != nil {
+		return err
+	}
+	answer, err := a.lastAnswer(ctx, sessions[0])
 	if errors.Is(err, session.ErrNoAnswer) {
 		return fmt.Errorf("session %s has not answered yet", s.ID)
 	}
@@ -758,7 +767,8 @@ func (a *app) read(ctx context.Context, id string) error {
 
 // lastAnswer reads the transcript of s. It saves the session id of the CLI
 // when the read found a new one. A read that has to find the session skips
-// the ids that other sessions have.
+// the ids that other sessions have. When s is done, the read waits for the
+// end of the turn.
 func (a *app) lastAnswer(ctx context.Context, s registry.Session) (session.Answer, error) {
 	host, err := a.cfg.Host(s.Host)
 	if err != nil {
@@ -776,6 +786,10 @@ func (a *app) lastAnswer(ctx context.Context, s registry.Session) (session.Answe
 			}
 		}
 	}
+	var awaitEnd time.Duration
+	if s.State == session.StateDone {
+		awaitEnd = turnEndTimeout
+	}
 	answer, err := a.ctl.LastAnswer(ctx, session.ReadRequest{
 		Server:       host.Server,
 		Provider:     session.Provider(s.Provider),
@@ -783,6 +797,7 @@ func (a *app) lastAnswer(ctx context.Context, s registry.Session) (session.Answe
 		Folder:       s.Folder,
 		StartedAt:    s.CreatedAt,
 		TakenIDs:     taken,
+		AwaitEnd:     awaitEnd,
 	})
 	if answer.CLISessionID != "" && answer.CLISessionID != s.CLISessionID {
 		if err := a.store.SetCLISessionID(ctx, s.ID, answer.CLISessionID); err != nil {
