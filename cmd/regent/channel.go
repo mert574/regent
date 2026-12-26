@@ -258,7 +258,7 @@ func (a *app) lsMarkdown(ctx context.Context, all bool) ([]channel.Action, error
 	if err != nil {
 		return []channel.Action{refresh}, err
 	}
-	unsure, err := a.refreshStates(ctx, sessions)
+	fresh, err := a.refreshStates(ctx, sessions)
 	if err != nil {
 		return []channel.Action{refresh}, err
 	}
@@ -273,7 +273,7 @@ func (a *app) lsMarkdown(ctx context.Context, all bool) ([]channel.Action, error
 	fmt.Fprintln(a.out, "|---|---|---|---|---|---|")
 	for i, s := range sessions {
 		state := stateText(s.State, s.BlockedKind)
-		if unsure[i] {
+		if fresh[i] == nil && isLive(s.State) {
 			state += "?"
 		}
 		// The folder is on the host, so its path has slashes.

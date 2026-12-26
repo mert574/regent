@@ -39,9 +39,9 @@ type watcher struct {
 	ch   channel.Channel
 	// peers reports for each Tailscale host name whether it is online.
 	peers func(ctx context.Context) (map[string]bool, error)
-	// seen has the state of each session at the last tick, by id. A session
+	// seen has the status of each session at the last tick, by id. A session
 	// that is not in it counts as changed.
-	seen map[string]string
+	seen map[string]session.Status
 	// pending has the texts that wait for their parent, by the id of the
 	// session they come from.
 	pending map[string]*forward
@@ -64,7 +64,7 @@ type forward struct {
 
 // newWatcher returns a watcher with the real Tailscale and nothing seen yet.
 func newWatcher(a *app, log io.Writer, open func() (channel.Channel, error)) *watcher {
-	return &watcher{a: a, log: log, open: open, peers: tailscalePeers, seen: map[string]string{}, pending: map[string]*forward{}}
+	return &watcher{a: a, log: log, open: open, peers: tailscalePeers, seen: map[string]session.Status{}, pending: map[string]*forward{}}
 }
 
 // watch runs a tick at once and then one every interval, until ctx is
@@ -87,7 +87,8 @@ func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, ope
 // tick looks at the sessions once. It works in these steps:
 //
 //  1. It asks Rex for the state of every live session, like ls does.
-//  2. For each session whose state changed since the last tick, it reads
+//  2. For each session whose state changed since the last tick, or that
+//     reported the same state again, it reads
 //     the transcript when the session is working or done. A message the
 //     user typed there makes the user its driver. A session of kind main
 //     stays with the hub. When the session is done, its last answer waits
@@ -110,22 +111,23 @@ func (w *watcher) tick(ctx context.Context) {
 		w.logf("%v", err)
 		return
 	}
-	unsure, err := w.a.refreshStates(ctx, live)
+	fresh, err := w.a.refreshStates(ctx, live)
 	if err != nil {
 		w.logf("%v", err)
 		return
 	}
 	listed := map[string]bool{}
 	for i := range live {
-		s := &live[i]
+		s, status := &live[i], fresh[i]
 		listed[s.ID] = true
-		if unsure[i] {
+		if status == nil {
 			continue
 		}
-		if prev, known := w.seen[s.ID]; known && prev == s.State {
+		// Two turns that both end in done have two report times.
+		if prev, known := w.seen[s.ID]; known && prev.State == status.State && prev.UpdatedAt.Equal(status.UpdatedAt) {
 			continue
 		}
-		w.seen[s.ID] = s.State
+		w.seen[s.ID] = *status
 		w.changed(ctx, s)
 	}
 	// A gone session is not listed after the tick that saw it go.

@@ -581,7 +581,7 @@ func (a *app) ls(ctx context.Context, all bool) error {
 	if err != nil {
 		return err
 	}
-	unsure, err := a.refreshStates(ctx, sessions)
+	fresh, err := a.refreshStates(ctx, sessions)
 	if err != nil {
 		return err
 	}
@@ -591,7 +591,7 @@ func (a *app) ls(ctx context.Context, all bool) error {
 	fmt.Fprintln(tw, "ID\tHOST\tPROVIDER\tKIND\tSTATE\tDRIVER\tPARENT\tFOLDER\tCHANGED")
 	for i, s := range sessions {
 		state := stateText(s.State, s.BlockedKind)
-		if unsure[i] {
+		if fresh[i] == nil && isLive(s.State) {
 			state += "?"
 		}
 		parent := s.ParentID
@@ -608,11 +608,10 @@ func (a *app) ls(ctx context.Context, all bool) error {
 // the same time. It saves the states that changed and puts them into
 // sessions.
 //
-// The result has one entry for each session, in the same order. An entry is
-// true when the session is live and its host gave no answer. That session
-// keeps its saved state.
-func (a *app) refreshStates(ctx context.Context, sessions []registry.Session) ([]bool, error) {
-	// A nil entry means Rex gave no answer for that session.
+// The result has the status Rex gave for each session, in the same order.
+// An entry is nil when the session is not live or its host gave no answer.
+// Such a session keeps its saved state.
+func (a *app) refreshStates(ctx context.Context, sessions []registry.Session) ([]*session.Status, error) {
 	fresh := make([]*session.Status, len(sessions))
 	var wg sync.WaitGroup
 	for i, s := range sessions {
@@ -634,20 +633,16 @@ func (a *app) refreshStates(ctx context.Context, sessions []registry.Session) ([
 	wg.Wait()
 
 	now := time.Now()
-	unsure := make([]bool, len(sessions))
 	for i := range sessions {
 		s := &sessions[i]
-		switch status := fresh[i]; {
-		case status == nil:
-			unsure[i] = isLive(s.State)
-		case status.State != s.State || status.BlockedKind != s.BlockedKind:
+		if status := fresh[i]; status != nil && (status.State != s.State || status.BlockedKind != s.BlockedKind) {
 			if err := a.store.SetState(ctx, s.ID, status.State, status.BlockedKind); err != nil {
 				return nil, err
 			}
 			s.State, s.BlockedKind, s.UpdatedAt = status.State, status.BlockedKind, now
 		}
 	}
-	return unsure, nil
+	return fresh, nil
 }
 
 // hosts prints every host with its providers, its live sessions out of its

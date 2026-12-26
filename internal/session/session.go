@@ -65,6 +65,10 @@ type Status struct {
 	// BlockedID is the id Rex gives to the prompt the CLI waits at, for
 	// example "startup/hooks". Some prompts have no id.
 	BlockedID string
+	// UpdatedAt is the time the CLI last reported its state. A second turn
+	// that ends in the same state has a new UpdatedAt. It is zero before
+	// the first report.
+	UpdatedAt time.Time
 }
 
 // StartRequest describes the session that Create makes.
@@ -442,9 +446,9 @@ func pickStatus(records []rex.Record) Status {
 		}
 	}
 	if best.State != StateBlocked {
-		return Status{State: best.State}
+		return Status{State: best.State, UpdatedAt: best.UpdatedAt}
 	}
-	return Status{State: StateBlocked, BlockedKind: best.Kind, BlockedID: best.ID}
+	return Status{State: StateBlocked, BlockedKind: best.Kind, BlockedID: best.ID, UpdatedAt: best.UpdatedAt}
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

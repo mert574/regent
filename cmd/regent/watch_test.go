@@ -30,12 +30,13 @@ func (e *env) watcher() (*watcher, *bytes.Buffer) {
 	return w, &log
 }
 
-// state sets the state Rex reports for the session with the given id.
+// state makes Rex report state for the session with the given id. Each call
+// is a new report with its own time.
 func (e *env) state(id, state string) {
 	if e.fake.statuses == nil {
 		e.fake.statuses = map[string]session.Status{}
 	}
-	e.fake.statuses["block:"+id] = session.Status{State: state}
+	e.fake.statuses["block:"+id] = session.Status{State: state, UpdatedAt: time.Now()}
 }
 
 // watched returns a session for the watcher tests. Its CLI session id is its
@@ -101,9 +102,8 @@ func TestWatchSendsTheAnswerToTheParent(t *testing.T) {
 		t.Errorf("driver = %q, the tagged prompt is not the user", got.Driver)
 	}
 
-	// The same text for a new prompt is a new answer.
-	e.state("bbbbbb", session.StateWorking)
-	w.tick(ctx)
+	// A short turn between two ticks shows as a new done. The same text for
+	// a new prompt is a new answer.
 	e.state("bbbbbb", session.StateDone)
 	e.answer("bbbbbb", "DONE: the tests pass",
 		session.Prompt{Text: "[lead aaaaaa] run the tests", At: time.Now().Add(-time.Minute)},

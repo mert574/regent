@@ -348,7 +348,7 @@ func TestAwaitReadySendsNoKeyAtOtherPrompts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if status != (Status{State: "blocked", BlockedKind: "question", BlockedID: tc.id}) {
+		if status.UpdatedAt = (time.Time{}); status != (Status{State: "blocked", BlockedKind: "question", BlockedID: tc.id}) {
 			t.Fatalf("%s: got %+v", tc.name, status)
 		}
 		if len(f.keys()) != 0 || len(actions) != 0 {
@@ -363,7 +363,7 @@ func TestAwaitReadyStopsPressingWhenTheCursorDoesNotMove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status != (Status{State: "blocked", BlockedKind: "permission", BlockedID: "startup/hooks"}) {
+	if status.UpdatedAt = (time.Time{}); status != (Status{State: "blocked", BlockedKind: "permission", BlockedID: "startup/hooks"}) {
 		t.Fatalf("got %+v", status)
 	}
 	if !reflect.DeepEqual(f.keys(), []string{"down"}) || len(actions) != 0 {
@@ -377,7 +377,7 @@ func TestAwaitReadyAnswersAPromptOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status != (Status{State: "blocked", BlockedKind: "permission"}) {
+	if status.UpdatedAt = (time.Time{}); status != (Status{State: "blocked", BlockedKind: "permission"}) {
 		t.Fatalf("got %+v", status)
 	}
 	if !reflect.DeepEqual(f.keys(), []string{"enter"}) || f.slept() != 30*time.Second {
@@ -481,8 +481,14 @@ func TestStatusPicksTheRightRecord(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
+		at := got.UpdatedAt
+		got.UpdatedAt = time.Time{}
 		if got != tc.want {
 			t.Fatalf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+		// The time is the one of the record that won.
+		if tc.want.State == "done" && at.Format(time.RFC3339) != late {
+			t.Fatalf("%s: UpdatedAt = %v, want %s", tc.name, at, late)
 		}
 		wantCall(t, f.calls[0], "-S", "hub", "block", "call", "-b", "block:b1", "program_status")
 	}
