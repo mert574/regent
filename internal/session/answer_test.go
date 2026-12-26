@@ -182,7 +182,8 @@ func TestLastAnswerNoAnswerYet(t *testing.T) {
 }
 
 // The fixtures have the shapes of real transcripts with a launch prompt, a
-// typed message, a tagged one, a /goal and a paste.
+// typed message, a tagged one, a /goal with its continuation, a tagged paste
+// and a paste.
 func TestLastAnswerPrompts(t *testing.T) {
 	at := func(s string) time.Time {
 		v, err := time.Parse(time.RFC3339Nano, s)
@@ -203,6 +204,7 @@ func TestLastAnswerPrompts(t *testing.T) {
 			{"[main] say only the word kiwi, run no tools", at("2026-12-26T09:46:40.100Z")},
 			{"say only the word apple, run no tools", at("2026-12-26T09:47:04.741Z")},
 			{"[lead abc123] say only the word pear, run no tools", at("2026-12-26T09:47:21.274Z")},
+			{"[lead abc123] Reply with only the word two.\nThis second line is filler.", at("2026-12-26T09:47:50.000Z")},
 			{"line one of a paste\nline two", at("2026-12-26T09:48:01.500Z")},
 		}},
 		{Codex, codexID, name, "codex-prompts.jsonl", "plum", []Prompt{
