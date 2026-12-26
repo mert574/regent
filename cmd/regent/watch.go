@@ -81,8 +81,9 @@ func newWatcher(a *app, log io.Writer, open func() (channel.Channel, error)) *wa
 	return &watcher{a: a, log: log, open: open, peers: tailscalePeers, seen: map[string]session.Status{}, pending: map[string][]*forward{}}
 }
 
-// watch loads the texts that wait from the registry. It marks what the
-// sessions show now as passed on, so nothing old goes out. Then it runs a
+// watch loads the texts that wait from the registry. For a session with no
+// marker and no text that waits, it marks what the session shows now as
+// passed on, so nothing old goes out. Then it runs a
 // tick at once and one every interval, until ctx is cancelled. Then it
 // returns nil. Only main and the operator can run it.
 func (a *app) watch(ctx context.Context, every time.Duration, log io.Writer, open func() (channel.Channel, error)) error {

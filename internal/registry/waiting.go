@@ -62,8 +62,7 @@ func (s *Store) WaitingTexts(ctx context.Context) ([]WaitingText, error) {
 
 // WaitingTextSent records that the waiting text with the given ID went out.
 // It removes the text and saves its marker in the Handled field of its
-// session in one transaction, so the text can not go out twice. An ID that
-// is not saved changes nothing.
+// session in one transaction. An ID that is not saved changes nothing.
 func (s *Store) WaitingTextSent(ctx context.Context, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
