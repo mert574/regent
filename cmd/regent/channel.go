@@ -70,8 +70,8 @@ func openTelegram(configFile string) (channel.Channel, error) {
 //
 // The text is Markdown. Every option becomes a button under it. A tap on the
 // button types the option into the session, so options need a session. The
-// button runs "send ID OPTION". Telegram allows 64 bytes for that, which
-// leaves 52 bytes for the option.
+// button runs "send ID OPTION". The channel allows 56 bytes for that, which
+// leaves 44 bytes for the option.
 func (a *app) notify(ctx context.Context, ch channel.Channel, sessionID, text string, options []string) error {
 	if sessionID == "" {
 		sessionID = a.from.id

@@ -116,37 +116,46 @@ func TestReceiveConfirmsABatchBeforeItReturns(t *testing.T) {
 	}
 }
 
+// signed returns the callback data of a button that Send makes for text.
+func signed(text string) string {
+	return New(Config{Token: testToken}).mac(text) + text
+}
+
 func TestReceiveTaps(t *testing.T) {
-	c, calls := fakeAPI(t, `{"ok":true,"result":[
-		{"update_id":20,"callback_query":{"id":"q1","from":{"id":999},"message":{"chat":{"id":999}},"data":"stop aaaaaa"}},
-		{"update_id":21,"callback_query":{"id":"q2","from":{"id":42},"message":{"chat":{"id":-100}},"data":"ls"}},
-		{"update_id":22,"callback_query":{"id":"q3","from":{"id":42},"message":{"chat":{"id":42}},"data":"read aaaaaa"}}
-	]}`, `{"ok":true,"result":true}`, `{"ok":true,"result":[]}`)
+	c, calls := fakeAPI(t, fmt.Sprintf(`{"ok":true,"result":[
+		{"update_id":20,"callback_query":{"id":"q1","from":{"id":999},"message":{"chat":{"id":999}},"data":%[1]q}},
+		{"update_id":21,"callback_query":{"id":"q2","from":{"id":42},"message":{"chat":{"id":-100}},"data":%[1]q}},
+		{"update_id":22,"callback_query":{"id":"q3","from":{"id":42},"message":{"chat":{"id":42}},"data":%[1]q}},
+		{"update_id":23,"callback_query":{"id":"q4","from":{"id":42},"message":{"chat":{"id":42}},"data":"stop aaaaaa"}}
+	]}`, signed("read aaaaaa")), `{"ok":true,"result":true}`, `{"ok":true,"result":true}`, `{"ok":true,"result":[]}`)
 
 	got, err := c.Receive(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The tap comes back as the command it stands for.
+	// The tap on a button the client sent comes back as the command it
+	// stands for. A tap on a button with no valid MAC, which a text can make
+	// with <tg-button>, is dropped.
 	if want := []channel.Message{{Text: "read aaaaaa"}}; !slices.Equal(got, want) {
 		t.Errorf("messages = %+v, want %+v", got, want)
 	}
 
-	// Only the tap of the allowed user in his own chat gets an answer.
+	// Only the taps of the allowed user in his own chat get an answer.
 	var paths []string
 	for _, call := range *calls {
 		paths = append(paths, strings.TrimPrefix(call.path, "/bot"+testToken+"/"))
 	}
-	if want := []string{"getUpdates", "answerCallbackQuery", "getUpdates"}; !slices.Equal(paths, want) {
+	if want := []string{"getUpdates", "answerCallbackQuery", "answerCallbackQuery", "getUpdates"}; !slices.Equal(paths, want) {
 		t.Fatalf("calls = %v, want %v", paths, want)
 	}
-	if got := (*calls)[1].params["callback_query_id"]; got != "q3" {
-		t.Errorf("answered the tap %v, want q3", got)
+	if q3, q4 := (*calls)[1].params["callback_query_id"], (*calls)[2].params["callback_query_id"]; q3 != "q3" || q4 != "q4" {
+		t.Errorf("answered the taps %v and %v, want q3 and q4", q3, q4)
 	}
 }
 
 // buttons is how the two actions of the Send tests look in a request.
-const buttons = "map[inline_keyboard:[[map[callback_data:read aaaaaa text:aaaaaa done]] [map[callback_data:ls text:Refresh]]]]"
+var buttons = fmt.Sprintf("map[inline_keyboard:[[map[callback_data:%s text:aaaaaa done]] [map[callback_data:%s text:Refresh]]]]",
+	signed("read aaaaaa"), signed("ls"))
 
 var actions = []channel.Action{{Label: "aaaaaa done", Text: "read aaaaaa"}, {Label: "Refresh", Text: "ls"}}
 
@@ -259,11 +268,11 @@ func TestAPIErrorShowsTheDescription(t *testing.T) {
 
 func TestSendRefusesALongAction(t *testing.T) {
 	c, calls := fakeAPI(t)
-	long := channel.Action{Label: "Fix", Text: strings.Repeat("x", 65)}
+	long := channel.Action{Label: "Fix", Text: strings.Repeat("x", 57)}
 
 	ids, err := c.Send(ctx, "hello", channel.Action{Label: "Read", Text: "read aaaaaa"}, long)
 
-	if err == nil || !strings.Contains(err.Error(), "the limit is 64") || ids != nil || len(*calls) != 0 {
+	if err == nil || !strings.Contains(err.Error(), "the limit is 56") || ids != nil || len(*calls) != 0 {
 		t.Errorf("ids %v, error %v, calls %d, want an error that names the limit and no call", ids, err, len(*calls))
 	}
 }

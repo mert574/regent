@@ -17,7 +17,8 @@
 //
 // The bot talks to that user only, in the private chat the user has with
 // it. A message or a tap on a button from another account or from another
-// chat is dropped with no answer.
+// chat is dropped with no answer. A tap on a button that this package did
+// not send is dropped too, because a rich text can make its own buttons.
 //
 // Send posts each text as a rich message, which shows Markdown tables, code
 // blocks and headings. Each action becomes an inline button under the
@@ -31,6 +32,9 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,9 +60,11 @@ const (
 	// Telegram allows 4096 UTF-16 units and a text never has more units than
 	// bytes.
 	maxPlainBytes = 4096
+	// macLen is the length of the MAC in front of the data of a button.
+	macLen = 8
 	// maxActionBytes is the size of the largest Text of an action. Telegram
-	// allows 64 bytes of callback data.
-	maxActionBytes = 64
+	// allows 64 bytes of callback data, and the MAC takes macLen of them.
+	maxActionBytes = 64 - macLen
 	// pollSeconds is how long Telegram holds a getUpdates call open when
 	// there is no message.
 	pollSeconds = 50
@@ -138,7 +144,7 @@ func New(cfg Config) *Client {
 
 // Send sends the Markdown text to the allowed user as a rich message, with a
 // button for each action under it. A tap on a button comes back from Receive
-// with the Text of its action. That Text can have up to 64 bytes. When one
+// with the Text of its action. That Text can have up to 56 bytes. When one
 // is longer, Send returns an error and sends nothing.
 //
 // A text of more than 32768 bytes goes out as several messages. Send cuts it
@@ -219,7 +225,7 @@ func (c *Client) sendOne(ctx context.Context, method, field string, content any,
 		// One button in each row, so a long label is not cut.
 		rows := make([][]map[string]string, len(buttons))
 		for i, b := range buttons {
-			rows[i] = []map[string]string{{"text": b.Label, "callback_data": b.Text}}
+			rows[i] = []map[string]string{{"text": b.Label, "callback_data": c.mac(b.Text) + b.Text}}
 		}
 		params["reply_markup"] = map[string]any{"inline_keyboard": rows}
 	}
@@ -248,6 +254,14 @@ func linkURLs(text string) string {
 		link := strings.TrimRight(m, ".,;:!?'\"")
 		return "[" + link + "](" + link + ")" + m[len(link):]
 	})
+}
+
+// mac returns the MAC of the text of a button. It is HMAC-SHA256 keyed with
+// the token, cut to 6 bytes and encoded as macLen base64url characters.
+func (c *Client) mac(text string) string {
+	h := hmac.New(sha256.New, []byte(c.cfg.Token))
+	h.Write([]byte(text))
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil)[:6])
 }
 
 // split cuts text into parts of at most limit bytes. It cuts after the last
@@ -358,7 +372,11 @@ func (c *Client) poll(ctx context.Context, timeout int) (msgs []channel.Message,
 			// call fails the button stays busy for a while and the tap still
 			// counts.
 			c.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": tap.ID}, nil)
-			msgs = append(msgs, channel.Message{Text: tap.Data})
+			// A text can make its own button with <tg-button>. Only the
+			// buttons that sendOne made carry a valid MAC.
+			if len(tap.Data) >= macLen && hmac.Equal([]byte(tap.Data[:macLen]), []byte(c.mac(tap.Data[macLen:]))) {
+				msgs = append(msgs, channel.Message{Text: tap.Data[macLen:]})
+			}
 			continue
 		}
 		m := u.Message
